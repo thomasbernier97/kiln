@@ -6,14 +6,18 @@
 //!
 //! A message is a function to call on the receiving core, with two
 //! numbers. The receiving core calls it the next time it looks at its
-//! inbox, which it does whenever a task yields and before it sleeps. If the
-//! receiving core is asleep, the sender wakes it with an interrupt.
+//! inbox, which it does at every scheduling point (whenever a task yields
+//! or finishes) and before it sleeps. Looking costs one memory read when
+//! nothing is waiting. If the receiving core is asleep, the sender wakes
+//! it with an interrupt.
 
 use alloc::boxed::Box;
+use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch;
 use crate::percore::{self, Core};
+use crate::sync::OwnLine;
 use crate::sync::spsc::Spsc;
 
 /// How many messages one core can have waiting from one other core.
@@ -27,9 +31,17 @@ pub struct Message {
     pub b: u64,
 }
 
+/// How many messages are taken from one queue at a time.
+const BATCH: usize = 32;
+
 /// One core's incoming queues, indexed by sending core.
 pub struct Inbox {
     from: Box<[Spsc<Message, QUEUE_CAPACITY>]>,
+    /// Set by a sender after adding a message, if it is not already set;
+    /// cleared by the receiving core just before it empties its queues.
+    /// It lets the receiver check for messages with one read of a cache
+    /// line that only changes when there really is something new.
+    pending: OwnLine<AtomicBool>,
     /// True while this core is in the middle of handling its messages.
     delivering: AtomicBool,
 }
@@ -37,7 +49,18 @@ pub struct Inbox {
 impl Inbox {
     /// An inbox for a machine with `cores` cores.
     pub fn new(cores: usize) -> Self {
-        Self { from: (0..cores).map(|_| Spsc::new()).collect(), delivering: AtomicBool::new(false) }
+        Self {
+            from: (0..cores).map(|_| Spsc::new()).collect(),
+            pending: OwnLine(AtomicBool::new(false)),
+            delivering: AtomicBool::new(false),
+        }
+    }
+
+    /// True if a sender has flagged new messages. One read; safe to call
+    /// at every scheduling point.
+    #[inline]
+    pub fn pending(&self) -> bool {
+        self.pending.load(Ordering::Relaxed)
     }
 }
 
@@ -65,10 +88,18 @@ pub fn post(to: usize, message: Message) -> Result<(), PostError> {
     // SAFETY: this queue's only sender is core `from`, which is this core,
     // and a core does one thing at a time (interrupt handlers never post).
     unsafe { queue.push(message) }.map_err(|_| PostError::Full)?;
-    // The receiver announces sleep, then checks its queues; this side adds
-    // to the queue, then checks for the announcement. Both steps on both
-    // sides are sequentially consistent, so at least one side notices the
-    // other and a message is never left with a sleeping receiver.
+    // Flag the inbox, unless it is flagged already. The receiver clears
+    // the flag and then reads the queues; this side adds to a queue and
+    // then reads the flag. Both sides' first steps are sequentially
+    // consistent, so either the receiver's read of the queues sees this
+    // message or this read of the flag sees it cleared and sets it again.
+    if !inbox.pending.load(Ordering::SeqCst) {
+        inbox.pending.store(true, Ordering::Release);
+    }
+    // The same reasoning covers sleep: the receiver announces sleep, then
+    // checks its queues; this side has added the message, and now checks
+    // for the announcement. A message is never left with a sleeping
+    // receiver.
     if target.for_others.sleeping.load(Ordering::SeqCst) {
         WAKE_UPS.fetch_add(1, Ordering::Relaxed);
         arch::wake_core(target.for_others.apic_id.load(Ordering::Relaxed));
@@ -76,32 +107,70 @@ pub fn post(to: usize, message: Message) -> Result<(), PostError> {
     Ok(())
 }
 
+/// Sends a message that should be handled promptly even if the receiving
+/// core is busy running a program.
+///
+/// A program only reaches a scheduling point when it calls into the core
+/// or when its time slice ends, which can be a millisecond away. An urgent
+/// message ends the time slice early. It does so without an interrupt:
+/// compiled programs already check a counter at every loop and function
+/// entry (that is how time slices work), and this advances the counter.
+///
+/// The counter is shared by all programs on all cores, so one urgent
+/// message makes every running program do one early check. Each finds
+/// nothing to do and carries on, except that it may give up the rest of
+/// its time slice to another ready task on its core.
+pub fn post_urgent(to: usize, message: Message) -> Result<(), PostError> {
+    post(to, message)?;
+    crate::wasm::on_tick();
+    Ok(())
+}
+
 /// Handles every message waiting for this core. Called from task context.
+/// When nothing is waiting this costs one read of the inbox's flag.
+#[inline]
 pub fn deliver() {
-    let Some(inbox) = percore::current().inbox() else {
-        return;
-    };
-    // A handler may yield, which calls this function again; the inner call
-    // must not start handling messages out of order.
-    // Only this core reads or writes the flag, so a plain read then write
-    // is enough.
+    let Some(inbox) = percore::current().inbox() else { return };
+    if inbox.pending() {
+        deliver_pending(inbox);
+    }
+}
+
+fn deliver_pending(inbox: &Inbox) {
+    // A handler may yield, which calls `deliver` again; the inner call must
+    // not start handling messages out of order. Only this core reads or
+    // writes the flag, so a plain read then write is enough.
     if inbox.delivering.load(Ordering::Relaxed) {
         return;
     }
     inbox.delivering.store(true, Ordering::Relaxed);
+    // Clear first, then read the queues (see `post`).
+    inbox.pending.swap(false, Ordering::SeqCst);
+    let mut batch = [MaybeUninit::<Message>::uninit(); BATCH];
     for (from, queue) in inbox.from.iter().enumerate() {
-        // SAFETY: this core is the only receiver of its inbox's queues, and
-        // the `delivering` flag stops a nested call from popping too.
-        while let Some(message) = unsafe { queue.pop() } {
-            (message.handler)(from, message.a, message.b);
+        loop {
+            // SAFETY: this core is the only receiver of its inbox's queues,
+            // and the `delivering` flag stops a nested call from popping.
+            let count = unsafe { queue.pop_batch(&mut batch) };
+            for message in &batch[..count] {
+                // SAFETY: `pop_batch` initialised the first `count` items.
+                let message = unsafe { message.assume_init() };
+                (message.handler)(from, message.a, message.b);
+            }
+            if count < BATCH {
+                break;
+            }
         }
     }
     inbox.delivering.store(false, Ordering::Relaxed);
 }
 
-/// True if a message is waiting for this core.
+/// True if a message is waiting for this core. Looks at the queues
+/// themselves, not just the flag, so it is safe to rely on before sleeping.
 pub fn waiting() -> bool {
-    percore::current().inbox().is_some_and(|inbox| inbox.from.iter().any(|queue| !queue.is_empty()))
+    percore::current()
+        .inbox()
+        .is_some_and(|inbox| inbox.pending() || inbox.from.iter().any(|queue| !queue.is_empty()))
 }
 
 /// Gives `core` an inbox for a machine with `cores` cores.

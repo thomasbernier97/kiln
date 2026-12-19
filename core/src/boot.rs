@@ -134,6 +134,7 @@ extern "C" fn on_core_stack() -> ! {
     crate::mail::create_inbox(percore::current(), cpu_count());
     percore::mark_online();
     percore::start_interrupts();
+    crate::task::prepare_ready_stacks();
     if let Some(cpus) = OTHER_CORES.response() {
         // SAFETY: called once, here, with this core fully set up.
         unsafe { smp::start_other_cores(cpus) };
@@ -146,6 +147,14 @@ extern "C" fn on_core_stack() -> ! {
 /// The core's main function: everything is set up, decide what to do.
 fn main(cmdline: &str) -> ! {
     deliberate_failures(cmdline);
+    if let Some(microseconds) = cmdline::number(cmdline, "idle_wait_us") {
+        crate::task::set_idle_wait_ns(microseconds * 1000);
+    }
+    if cmdline::has_word(cmdline, "selftest=memstress") {
+        let seconds = cmdline::number(cmdline, "seconds").unwrap_or(15);
+        let passed = crate::memstress::run(seconds);
+        arch::exit_emulator(if passed { ExitStatus::Pass } else { ExitStatus::Fail });
+    }
     if cmdline::has_word(cmdline, "selftest=bounce") {
         let seconds = cmdline::number(cmdline, "seconds").unwrap_or(60);
         let passed = crate::bounce::run(seconds);

@@ -1,0 +1,14 @@
+# A host-side measurement, not part of Kiln's workspace: how long does a
+# do-nothing Linux system call take on this machine? It gives the Kiln
+# import-call number something to be compared with. See
+# docs/notes/syscall-baseline.md.
+[package]
+name = "syscall-baseline"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.release]
+opt-level = 3

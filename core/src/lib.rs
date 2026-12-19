@@ -27,6 +27,8 @@ pub mod limine;
 pub mod mail;
 pub mod mem;
 #[cfg(target_os = "none")]
+pub mod memstress;
+#[cfg(target_os = "none")]
 pub mod percore;
 #[cfg(target_os = "none")]
 pub mod smp;

@@ -47,8 +47,6 @@ pub struct Core {
     /// how tasks' running time is measured, without reading the clock on
     /// every task switch.
     pub running_task_ticks: AtomicPtr<AtomicU64>,
-    /// The tick at which this core last looked at its inbox while busy.
-    pub mail_checked_at: Cell<u64>,
     /// The runtime's two per-thread values for whatever is running on this
     /// core now. Saved and restored when tasks switch.
     pub runtime_slots: [Cell<*mut u8>; 2],
@@ -62,8 +60,7 @@ pub struct Core {
     pub frames_cached: AtomicUsize,
 }
 
-// SAFETY: fields that are not atomic (`mail_checked_at`, `runtime_slots`,
-// `scheduler`,
+// SAFETY: fields that are not atomic (`runtime_slots`, `scheduler`,
 // `heap_pools`, `frame_cache`) are only ever accessed by the core that
 // owns the structure, from task context; interrupt handlers and other
 // cores use the atomic fields only.
@@ -81,7 +78,6 @@ impl Core {
             }),
             ticks: AtomicU64::new(0),
             running_task_ticks: AtomicPtr::new(core::ptr::null_mut()),
-            mail_checked_at: Cell::new(0),
             runtime_slots: [Cell::new(core::ptr::null_mut()), Cell::new(core::ptr::null_mut())],
             scheduler: UnsafeCell::new(Scheduler::new()),
             heap_pools: UnsafeCell::new(crate::mem::pool::Pools::new()),

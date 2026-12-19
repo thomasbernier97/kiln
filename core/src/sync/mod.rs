@@ -1,5 +1,6 @@
 //! Small building blocks for sharing data.
 
+pub mod queue;
 pub mod spsc;
 
 use core::cell::UnsafeCell;

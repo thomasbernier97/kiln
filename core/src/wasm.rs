@@ -296,6 +296,29 @@ impl Host for CapturingHost {
     }
 }
 
+/// A host for a program that prints nothing and runs until a flag is set.
+pub struct StoppableHost {
+    stop: &'static core::sync::atomic::AtomicBool,
+}
+
+impl StoppableHost {
+    pub fn new(stop: &'static core::sync::atomic::AtomicBool) -> Self {
+        Self { stop }
+    }
+}
+
+impl Host for StoppableHost {
+    fn print(&mut self, _text: &[u8]) {}
+
+    fn time_slice_ended(&mut self) -> bool {
+        if self.stop.load(Ordering::Acquire) {
+            return false;
+        }
+        crate::task::yield_now();
+        true
+    }
+}
+
 /// Runs the first program's `hello` function, which prints one line.
 pub fn run_first_program() {
     let result = load_boot_program("first")

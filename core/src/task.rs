@@ -12,7 +12,6 @@
 //! the core's own stack). It runs whenever no task is ready.
 
 use alloc::boxed::Box;
-use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,6 +19,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::arch::{self, Context};
 use crate::mem::stacks::{self, Stack};
 use crate::percore::{self, Core};
+use crate::sync::queue::{Linked, Queue};
 
 /// How many unused stacks a core keeps ready for new tasks.
 const SPARE_STACKS: usize = 16;
@@ -58,6 +58,8 @@ impl TaskHandle {
 }
 
 struct Task {
+    /// The task behind this one in the run queue.
+    next: *mut Task,
     context: Context,
     stack: Stack,
     entry: Option<Box<dyn FnOnce() + Send + 'static>>,
@@ -66,11 +68,19 @@ struct Task {
     runtime_slots: [*mut u8; 2],
 }
 
+// SAFETY: `link` always returns the `next` field, which only the run
+// queue touches.
+unsafe impl Linked for Task {
+    fn link(&mut self) -> &mut *mut Self {
+        &mut self.next
+    }
+}
+
 /// One core's tasks.
 pub struct Scheduler {
     /// The running task, or `None` while the core's own context runs.
     current: Option<Box<Task>>,
-    ready: VecDeque<Box<Task>>,
+    ready: Queue<Task>,
     /// The core's own context, saved while a task runs.
     home: Context,
     home_runtime_slots: [*mut u8; 2],
@@ -85,7 +95,7 @@ impl Scheduler {
     pub const fn new() -> Self {
         Self {
             current: None,
-            ready: VecDeque::new(),
+            ready: Queue::new(),
             home: Context::empty(),
             home_runtime_slots: [core::ptr::null_mut(); 2],
             finished: None,
@@ -145,21 +155,46 @@ pub fn spawn(entry: impl FnOnce() + Send + 'static) -> TaskHandle {
     // scheduler (`stacks::alloc` does not).
     let spare = unsafe { scheduler(core) }.spare_stacks.pop();
     let stack = spare.or_else(stacks::alloc).expect("no memory for a task's stack");
+    spawn_on_stack(stack, entry)
+}
+
+fn spawn_on_stack(stack: Stack, entry: impl FnOnce() + Send + 'static) -> TaskHandle {
+    let core = percore::current();
     let shared =
         Arc::new(Shared { done: AtomicBool::new(false), ticks_running: AtomicU64::new(0) });
     // SAFETY: the stack is unused: it is either new or was handed back by
     // a finished task, so its top is free for the initial frame.
     let context = unsafe { arch::prepare(stack.top(), task_entry) };
     let task = Box::new(Task {
+        next: core::ptr::null_mut(),
         context,
         stack,
         entry: Some(Box::new(entry)),
         shared: shared.clone(),
         runtime_slots: [core::ptr::null_mut(); 2],
     });
-    // SAFETY: as above; nothing else runs while the reference is held.
+    // SAFETY: nothing else runs while the reference is held.
     unsafe { scheduler(core) }.ready.push_back(task);
     TaskHandle(shared)
+}
+
+/// Like [`spawn`], but always maps a brand-new stack instead of reusing
+/// one. For measuring what that costs.
+pub fn spawn_with_new_stack(entry: impl FnOnce() + Send + 'static) -> TaskHandle {
+    let stack = stacks::alloc_new().expect("no memory for a task's stack");
+    spawn_on_stack(stack, entry)
+}
+
+/// Removes and returns this core's spare stacks. For benchmarks.
+pub fn take_spare_stacks() -> Vec<Stack> {
+    // SAFETY: a single access; nothing else runs meanwhile.
+    core::mem::take(&mut unsafe { scheduler(percore::current()) }.spare_stacks)
+}
+
+/// Undoes [`take_spare_stacks`].
+pub fn give_back_spare_stacks(mut stacks: Vec<Stack>) {
+    // SAFETY: a single access; nothing else runs meanwhile.
+    unsafe { scheduler(percore::current()) }.spare_stacks.append(&mut stacks);
 }
 
 /// Lets the next ready task on this core run. Returns when this context is
@@ -167,15 +202,8 @@ pub fn spawn(entry: impl FnOnce() + Send + 'static) -> TaskHandle {
 /// is ready.
 pub fn yield_now() -> bool {
     let core = percore::current();
-    // A busy core looks at its inbox once per timer tick, not on every
-    // yield: tasks may yield millions of times a second, and checking
-    // every queue each time would cost more than the switch itself. An
-    // idle core looks straight away (see `idle_once`).
-    let tick = core.ticks.load(Ordering::Relaxed);
-    if tick != core.mail_checked_at.get() {
-        core.mail_checked_at.set(tick);
-        crate::mail::deliver();
-    }
+    // One read of a flag when nothing is waiting.
+    crate::mail::deliver();
     // SAFETY: the reference is not used after `switch`, and nothing called
     // while it is held reaches the scheduler.
     let scheduler = unsafe { scheduler(core) };
@@ -289,17 +317,72 @@ pub fn switch_count() -> u64 {
     unsafe { scheduler(percore::current()) }.switches
 }
 
-/// One step of what a core does when it has nothing else to do: run a
-/// ready task if there is one (which also delivers messages); otherwise
-/// sleep until the next interrupt.
+/// How long an idle core keeps looking for work before it goes to sleep,
+/// in nanoseconds. Waking a sleeping core takes an interrupt, which costs
+/// far more than a short wait; so if work tends to arrive soon after the
+/// last piece finished, waiting briefly is a clear win. See
+/// docs/status.md for the measurements behind the default.
+static IDLE_WAIT_NS: AtomicU64 = AtomicU64::new(DEFAULT_IDLE_WAIT_NS);
+pub const DEFAULT_IDLE_WAIT_NS: u64 = 20_000;
+
+/// Changes how long idle cores wait before sleeping. Zero means sleep at
+/// once.
+pub fn set_idle_wait_ns(nanoseconds: u64) {
+    IDLE_WAIT_NS.store(nanoseconds, Ordering::Relaxed);
+}
+
+/// How many ready-to-use stacks a core keeps topped up while idle, so that
+/// starting a task rarely has to map a new one.
+const READY_STACKS: usize = 4;
+
+/// Makes sure this core has its ready stacks. Called when a core starts.
+pub fn prepare_ready_stacks() {
+    while top_up_ready_stacks() {}
+}
+
+/// Maps one more ready stack if this core has fewer than it should.
+/// Returns true if it did.
+fn top_up_ready_stacks() -> bool {
+    let core = percore::current();
+    // SAFETY: a single read; nothing else runs meanwhile.
+    if unsafe { scheduler(core) }.spare_stacks.len() >= READY_STACKS {
+        return false;
+    }
+    let Some(stack) = stacks::alloc() else { return false };
+    // SAFETY: as above; `stacks::alloc` does not reach the scheduler.
+    unsafe { scheduler(core) }.spare_stacks.push(stack);
+    true
+}
+
+/// One step of what a core does when it has nothing else to do: handle
+/// messages and run a ready task if there is one; otherwise top up its
+/// ready stacks, wait briefly in case work arrives, and then sleep until
+/// the next interrupt.
 pub fn idle_once() {
     crate::mail::deliver();
     if yield_now() {
         return;
     }
+    if top_up_ready_stacks() {
+        return;
+    }
     let core = percore::current();
-    // Nothing to run. Sleep until an interrupt, unless a message arrived
-    // in the meantime. Announcing sleep first and checking second means a
+
+    // Wait briefly, watching the inbox flag (one memory read per look).
+    let wait = IDLE_WAIT_NS.load(Ordering::Relaxed);
+    if wait > 0 {
+        let Some(inbox) = core.inbox() else { return };
+        let end = arch::timestamp() + crate::clock::rate().ns_to_ticks(wait);
+        while arch::timestamp() < end {
+            if inbox.pending() {
+                return;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    // Nothing came. Sleep until an interrupt, unless a message arrived in
+    // the meantime. Announcing sleep first and checking second means a
     // sender either sees the announcement (and sends a wake-up interrupt)
     // or its message is seen by the check.
     let interrupts_were_on = arch::interrupts_enabled();

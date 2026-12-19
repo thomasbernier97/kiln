@@ -16,9 +16,12 @@ usage: cargo xtask <command>
   test    run every test: on this machine, then inside QEMU
   bench   boot the benchmarks in QEMU and compare with bench/budgets.toml
   loc     count trusted-core lines; non-test code must stay under 25,000
-  soak [seconds]
+  soak [seconds] [cores]
           bounce messages between all cores for an hour (or the given
           number of seconds) and check that none is lost
+  stress [seconds] [cores]
+          start, use and end programs on every core at once for five
+          minutes (or the given number of seconds) and check their memory
 ";
 
 fn main() -> ExitCode {
@@ -29,7 +32,8 @@ fn main() -> ExitCode {
         "test" => cmd_test(),
         "bench" => cmd_bench(),
         "loc" => cmd_loc(),
-        "soak" => cmd_soak(std::env::args().nth(2)),
+        "soak" => cmd_soak(),
+        "stress" => cmd_stress(),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::FAILURE;
@@ -122,15 +126,36 @@ fn cmd_loc() -> Result<()> {
     Ok(())
 }
 
+fn number_argument<T: std::str::FromStr>(position: usize, default: T) -> Result<T> {
+    match std::env::args().nth(position) {
+        Some(text) => text.parse().map_err(|_| format!("`{text}` is not a number").into()),
+        None => Ok(default),
+    }
+}
+
 /// The long version of the cross-core message test. Not part of the normal
 /// checks; run it by hand.
-fn cmd_soak(seconds: Option<String>) -> Result<()> {
-    let seconds: u64 = match seconds {
-        Some(text) => text.parse().map_err(|_| format!("`{text}` is not a number of seconds"))?,
-        None => 3600,
-    };
-    let run = xtask::soak::run(seconds, true)?;
-    println!("xtask: soak passed: {} messages in {} s, none lost", run.messages, run.seconds);
+fn cmd_soak() -> Result<()> {
+    let seconds: u64 = number_argument(2, 3600)?;
+    let cores: u32 = number_argument(3, 4)?;
+    let extra = std::env::args().nth(4).unwrap_or_default();
+    let run = xtask::soak::run(seconds, cores, &extra, true)?;
+    println!(
+        "xtask: soak passed: {} messages in {} s on {} cores, none lost, {} wake-ups",
+        run.messages, run.seconds, run.cores, run.wake_ups
+    );
+    Ok(())
+}
+
+/// The long version of the program-memory stress test. Run it by hand.
+fn cmd_stress() -> Result<()> {
+    let seconds: u64 = number_argument(2, 300)?;
+    let cores: u32 = number_argument(3, 4)?;
+    let run = xtask::soak::run_stress(seconds, cores, true)?;
+    println!(
+        "xtask: stress passed: {} programs in {} s on {} cores, no errors, {} frames lost",
+        run.programs, run.seconds, run.cores, run.frames_lost
+    );
     Ok(())
 }
 

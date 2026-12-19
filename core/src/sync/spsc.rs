@@ -107,6 +107,34 @@ impl<T: Copy, const N: usize> Spsc<T, N> {
         Some(item)
     }
 
+    /// Removes up to `out.len()` of the oldest items at once, writes them to
+    /// the start of `out` and returns how many there were.
+    ///
+    /// Taking a batch reads the sender's count once and updates the
+    /// receiver's count once, however many items there are. That matters
+    /// when sender and receiver are on different CPU cores: each such read
+    /// or update can force a cache line to move between the cores.
+    ///
+    /// # Safety
+    /// Only one thread at a time may call `pop` or `pop_batch` on a given
+    /// queue.
+    pub unsafe fn pop_batch(&self, out: &mut [MaybeUninit<T>]) -> usize {
+        let head = self.receiver.head.load(Ordering::Relaxed);
+        let tail = self.sender.tail.load(Ordering::Acquire);
+        // SAFETY: `tail_seen` belongs to the receiver (the caller).
+        unsafe { *self.receiver.tail_seen.get() = tail };
+        let count = tail.wrapping_sub(head).min(out.len());
+        for (offset, slot) in out[..count].iter_mut().enumerate() {
+            // SAFETY: slots from `head` up to `tail` were fully written by
+            // the sender, and the caller is the only receiver.
+            *slot = unsafe { *self.slots[head.wrapping_add(offset) % N].get() };
+        }
+        if count > 0 {
+            self.receiver.head.store(head.wrapping_add(count), Ordering::Release);
+        }
+        count
+    }
+
     /// True if nothing is waiting. Any thread may ask.
     pub fn is_empty(&self) -> bool {
         self.receiver.head.load(Ordering::SeqCst) == self.sender.tail.load(Ordering::SeqCst)
@@ -168,6 +196,86 @@ mod tests {
                 assert_eq!(queue.pop(), Some(i + 1_000_000));
             }
         }
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn the_two_sides_are_on_separate_cache_lines() {
+        use core::mem::{align_of, offset_of, size_of};
+        type Queue = Spsc<u64, 16>;
+        let sender = offset_of!(Queue, sender);
+        let receiver = offset_of!(Queue, receiver);
+        let slots = offset_of!(Queue, slots);
+        // Each side, with its cached copy of the other's count, has a
+        // whole 64-byte line, and the items start on a line of their own.
+        assert_eq!(align_of::<Queue>(), 64);
+        assert!(sender.abs_diff(receiver) >= 64);
+        assert!(slots.abs_diff(sender) >= 64 && slots.abs_diff(receiver) >= 64);
+        assert_eq!(sender % 64, 0);
+        assert_eq!(receiver % 64, 0);
+        assert_eq!(slots % 64, 0);
+        assert_eq!(size_of::<OwnLine<SenderSide>>(), 64);
+        assert_eq!(size_of::<OwnLine<ReceiverSide>>(), 64);
+    }
+
+    #[test]
+    fn batches_take_what_is_there_up_to_the_space_given() {
+        let queue: Spsc<u32, 8> = Spsc::new();
+        let mut out = [MaybeUninit::uninit(); 4];
+        unsafe {
+            assert_eq!(queue.pop_batch(&mut out), 0);
+            for i in 0..6 {
+                queue.push(i).unwrap();
+            }
+            assert_eq!(queue.pop_batch(&mut out), 4);
+            assert_eq!(out.map(|item| item.assume_init()), [0, 1, 2, 3]);
+            // Mixed with single pops, and across the end of the ring.
+            assert_eq!(queue.pop(), Some(4));
+            for i in 6..12 {
+                queue.push(i).unwrap();
+            }
+            assert_eq!(queue.pop_batch(&mut out), 4);
+            assert_eq!(out.map(|item| item.assume_init()), [5, 6, 7, 8]);
+            assert_eq!(queue.pop_batch(&mut out), 3);
+            assert_eq!(
+                out[..3].iter().map(|i| i.assume_init()).collect::<std::vec::Vec<_>>(),
+                [9, 10, 11]
+            );
+            assert_eq!(queue.pop_batch(&mut out), 0);
+        }
+        assert!(queue.is_empty());
+    }
+
+    /// As the two-thread test, but the receiver takes batches.
+    #[test]
+    fn two_threads_with_batches_lose_nothing_and_keep_order() {
+        const ITEMS: u64 = 2_000_000;
+        let queue: Arc<Spsc<u64, 64>> = Arc::new(Spsc::new());
+        let sender = {
+            let queue = queue.clone();
+            thread::spawn(move || {
+                for i in 0..ITEMS {
+                    // SAFETY: this is the only sending thread.
+                    while unsafe { queue.push(i) }.is_err() {
+                        std::hint::spin_loop();
+                    }
+                }
+            })
+        };
+        let mut expected = 0;
+        let mut out = [MaybeUninit::uninit(); 16];
+        while expected < ITEMS {
+            // SAFETY: this is the only receiving thread.
+            let count = unsafe { queue.pop_batch(&mut out) };
+            for item in &out[..count] {
+                assert_eq!(unsafe { item.assume_init() }, expected);
+                expected += 1;
+            }
+            if count == 0 {
+                std::hint::spin_loop();
+            }
+        }
+        sender.join().unwrap();
         assert!(queue.is_empty());
     }
 

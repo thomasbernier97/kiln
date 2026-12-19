@@ -36,15 +36,16 @@ pub fn parse_summary(serial: &str) -> Option<Summary> {
     })
 }
 
-/// Runs the test for `seconds` on four cores. Fails unless the core
+/// Runs the test for `seconds` on `cores` cores. Fails unless the core
 /// reports success and its summary shows nothing lost or out of order.
-pub fn run(seconds: u64, echo: bool) -> Result<Summary> {
+/// `extra` is added to the core's command line.
+pub fn run(seconds: u64, cores: u32, extra: &str, echo: bool) -> Result<Summary> {
     let image = build::image_with_cmdline(
-        &format!("bounce-{seconds}"),
-        &format!("mode=run selftest=bounce seconds={seconds}"),
+        &format!("bounce-{seconds}-{cores}"),
+        &format!("mode=run selftest=bounce seconds={seconds} {extra}"),
     )?;
     let options = qemu::Options {
-        cores: 4,
+        cores,
         timeout: Duration::from_secs(seconds + 120),
         echo,
         ..Default::default()
@@ -59,6 +60,60 @@ pub fn run(seconds: u64, echo: bool) -> Result<Summary> {
         }
         (outcome, summary) => Err(format!(
             "the message soak test failed: outcome {outcome:?}, summary {summary:?}\n{}",
+            run.serial
+        )
+        .into()),
+    }
+}
+
+/// What the program-memory stress test reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StressSummary {
+    pub cores: u64,
+    pub seconds: u64,
+    pub programs: u64,
+    pub errors: u64,
+    pub workers_stuck: u64,
+    pub frames_lost: u64,
+}
+
+/// Reads the core's final line, `kiln: memstress: done, key=value ...`.
+pub fn parse_stress_summary(serial: &str) -> Option<StressSummary> {
+    let line = serial.lines().find_map(|l| l.trim().strip_prefix("kiln: memstress: done, "))?;
+    let value = |key: &str| -> Option<u64> {
+        line.split_whitespace()
+            .find_map(|word| word.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
+    };
+    Some(StressSummary {
+        cores: value("cores")?,
+        seconds: value("seconds")?,
+        programs: value("programs")?,
+        errors: value("errors")?,
+        workers_stuck: value("workers_stuck")?,
+        frames_lost: value("frames_lost")?,
+    })
+}
+
+/// Runs the program-memory stress test for `seconds` on `cores` cores.
+pub fn run_stress(seconds: u64, cores: u32, echo: bool) -> Result<StressSummary> {
+    let image = build::image_with_cmdline(
+        &format!("memstress-{seconds}-{cores}"),
+        &format!("mode=run selftest=memstress seconds={seconds}"),
+    )?;
+    let options = qemu::Options {
+        cores,
+        timeout: Duration::from_secs(seconds + 120),
+        echo,
+        ..Default::default()
+    };
+    let run = qemu::run(&image, &options)?;
+    let summary = parse_stress_summary(&run.serial);
+    match (run.outcome, summary) {
+        (Outcome::Pass, Some(s)) if s.errors == 0 && s.workers_stuck == 0 && s.programs > 0 => {
+            Ok(s)
+        }
+        (outcome, summary) => Err(format!(
+            "the memory stress test failed: outcome {outcome:?}, summary {summary:?}\n{}",
             run.serial
         )
         .into()),
@@ -88,5 +143,22 @@ mod tests {
         );
         assert_eq!(parse_summary("kiln: bounce: starting, cores=4"), None);
         assert_eq!(parse_summary("kiln: bounce: done, cores=4 seconds=60"), None);
+    }
+
+    #[test]
+    fn parses_the_stress_summary_line() {
+        let serial = "kiln: memstress: done, cores=4 seconds=15 programs=999 errors=0 workers_stuck=0 frames_lost=3\n";
+        assert_eq!(
+            parse_stress_summary(serial),
+            Some(StressSummary {
+                cores: 4,
+                seconds: 15,
+                programs: 999,
+                errors: 0,
+                workers_stuck: 0,
+                frames_lost: 3
+            })
+        );
+        assert_eq!(parse_stress_summary("kiln: memstress: starting, cores=4"), None);
     }
 }

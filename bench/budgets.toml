@@ -88,6 +88,39 @@ max = 30_000
 unit = "ps"
 gate = false
 
+# ---- Message delay and cold task creation --------------------------------
+#
+# The delay from posting a message to a busy core (one running a program
+# that never yields by itself) until the message is handled there: the
+# median and the longest of 200 samples. Messages will carry driver and
+# cross-domain calls, which are budgeted at about a microsecond.
+[message_delay_normal_median]
+max = 1_000_000
+unit = "ns"
+gate = false
+
+[message_delay_normal_longest]
+max = 2_000_000
+unit = "ns"
+gate = false
+
+[message_delay_urgent_median]
+max = 1_000
+unit = "ns"
+gate = false
+
+[message_delay_urgent_longest]
+max = 100_000
+unit = "ns"
+gate = false
+
+# Creating a task when no spare stack is ready, so a 1 MiB stack must be
+# mapped first. Compare with `task_create`, which reuses a stack.
+[task_create_new_stack]
+max = 1_000_000
+unit = "ns"
+gate = false
+
 # ---- Instruction counts -------------------------------------------------
 #
 # Measured under QEMU's emulator in instruction-counting mode, where the
@@ -125,21 +158,25 @@ unit = "instructions"
 gate = true
 
 # One switch from one task to another on the same core, including the
-# scheduler's own work. Measured: 121,507, that is about 122 instructions.
+# scheduler's own work. Measured: 106,509, that is about 107 instructions.
+# (122 before the hardening pass.)
 [task_switch_instructions_x1000]
-max = 123_000
+max = 108_000
 unit = "instructions"
 gate = true
 
-# Creating a task that is ready to run, reusing a stack. Measured: 136,500,
-# that is about 137 instructions.
+# Creating a task that is ready to run, reusing a stack. Measured: 132,375,
+# that is about 132 instructions.
 [task_create_instructions_x1000]
-max = 138_500
+max = 134_000
 unit = "instructions"
 gate = true
 
-# Posting one message. Measured: 33,078, that is 33 instructions.
+# Posting one message. Measured: 37,070, that is 37 instructions. (33
+# before the hardening pass: the sender now also sets the receiver's
+# "messages waiting" flag, which is what lets a busy core check its inbox
+# at every scheduling point for the price of one memory read.)
 [message_post_instructions_x1000]
-max = 33_600
+max = 37_600
 unit = "instructions"
 gate = true

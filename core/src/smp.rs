@@ -73,6 +73,7 @@ extern "C" fn entry(cpu: &'static MpCpu) -> ! {
 /// The rest of a core's start-up, on its own guarded stack.
 extern "C" fn on_own_stack() -> ! {
     percore::start_interrupts();
+    task::prepare_ready_stacks();
     percore::mark_online();
     task::run_core()
 }

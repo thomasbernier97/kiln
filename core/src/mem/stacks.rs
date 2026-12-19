@@ -52,6 +52,11 @@ pub fn alloc() -> Option<Stack> {
     if let Some(stack) = SPARE.lock().pop() {
         return Some(stack);
     }
+    alloc_new()
+}
+
+/// Maps and returns a brand-new stack.
+pub fn alloc_new() -> Option<Stack> {
     let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
     if slot >= MAX_SLOTS {
         return None;

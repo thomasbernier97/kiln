@@ -28,14 +28,23 @@ struct FreeBlock {
     next: *mut FreeBlock,
 }
 
+/// The most free blocks a pool keeps: two refills' worth. Beyond that,
+/// blocks go back to the shared heap. Without a limit, a core that mostly
+/// frees blocks allocated on other cores would collect memory for ever
+/// while those cores kept taking more.
+pub const fn limit(class: usize) -> usize {
+    2 * REFILL_BYTES / CLASS_SIZES[class]
+}
+
 /// One core's pools.
 pub struct Pools {
     free: [*mut FreeBlock; CLASS_SIZES.len()],
+    count: [usize; CLASS_SIZES.len()],
 }
 
 impl Pools {
     pub const fn new() -> Self {
-        Self { free: [ptr::null_mut(); CLASS_SIZES.len()] }
+        Self { free: [ptr::null_mut(); CLASS_SIZES.len()], count: [0; CLASS_SIZES.len()] }
     }
 
     /// Takes a block from pool `class`, or returns null if it is empty.
@@ -45,6 +54,7 @@ impl Pools {
             // SAFETY: every pointer in a pool's list is to a free block
             // the pool owns, whose first word is the next pointer.
             self.free[class] = unsafe { (*block).next };
+            self.count[class] -= 1;
         }
         block.cast()
     }
@@ -59,6 +69,12 @@ impl Pools {
         // SAFETY: the caller hands over a block big enough for a pointer.
         unsafe { block.write(FreeBlock { next: self.free[class] }) };
         self.free[class] = block;
+        self.count[class] += 1;
+    }
+
+    /// True if pool `class` holds more free blocks than its limit.
+    pub fn over_limit(&self, class: usize) -> bool {
+        self.count[class] > limit(class)
     }
 
     /// Cuts `len` bytes at `chunk` into blocks for pool `class`.
@@ -75,16 +91,9 @@ impl Pools {
         }
     }
 
-    /// The number of free blocks in pool `class`. Used by tests.
+    /// The number of free blocks in pool `class`.
     pub fn free_count(&self, class: usize) -> usize {
-        let mut count = 0;
-        let mut block = self.free[class];
-        while !block.is_null() {
-            count += 1;
-            // SAFETY: list pointers are valid free blocks.
-            block = unsafe { (*block).next };
-        }
-        count
+        self.count[class]
     }
 }
 
@@ -144,6 +153,24 @@ mod tests {
         assert!(pools.alloc(3).is_null());
         // Other pools were not touched.
         assert_eq!(pools.free_count(2), 0);
+    }
+
+    #[test]
+    fn a_pool_reports_when_it_holds_too_much() {
+        let mut memory: Vec<Page> = (0..40).map(|_| Page([0; 4096])).collect();
+        let mut pools = Pools::new();
+        let class = 7; // 2048-byte blocks: the limit is 64
+        assert_eq!(limit(class), 64);
+        unsafe { pools.refill(class, memory.as_mut_ptr().cast(), 32 * 4096) };
+        assert_eq!(pools.free_count(class), 64);
+        assert!(!pools.over_limit(class));
+        unsafe { pools.refill(class, memory.as_mut_ptr().add(32).cast(), 4096) };
+        assert!(pools.over_limit(class));
+        // Giving blocks back (by taking them out) brings it under again.
+        while pools.over_limit(class) {
+            assert!(!pools.alloc(class).is_null());
+        }
+        assert_eq!(pools.free_count(class), 64);
     }
 
     #[test]

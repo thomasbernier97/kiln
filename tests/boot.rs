@@ -220,10 +220,22 @@ fn tasks_share_a_core_fairly_and_keep_their_floating_point_state() {
 /// is `cargo xtask soak`, run by hand.
 #[test]
 fn messages_bounce_between_all_cores_with_none_lost() {
-    let summary = xtask::soak::run(60, false).expect("the short soak test");
+    let summary = xtask::soak::run(60, 4, "", false).expect("the short soak test");
     println!("{summary:?}");
     assert_eq!(summary.cores, 4);
     assert!(summary.seconds >= 60);
     assert!(summary.messages > 100_000, "only {} messages in a minute", summary.messages);
     assert!(summary.wake_ups > 0, "sleeping cores should have been woken at least once");
+}
+
+/// Program memory is mapped, used and freed on four cores at once for
+/// fifteen seconds; memory must read back correctly throughout. The long
+/// version is `cargo xtask stress`.
+#[test]
+fn program_memory_survives_being_recycled_on_all_cores_at_once() {
+    let summary = xtask::soak::run_stress(15, 4, false).expect("the short memory stress test");
+    println!("{summary:?}");
+    assert_eq!(summary.cores, 4);
+    assert!(summary.programs > 1000, "only {} programs in 15 s", summary.programs);
+    assert!(summary.frames_lost < 4096, "{} frames lost", summary.frames_lost);
 }
