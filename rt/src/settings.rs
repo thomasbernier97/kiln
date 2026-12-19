@@ -41,4 +41,9 @@ pub fn apply(config: &mut Config) {
     // The one WebAssembly feature whose compiled code would call a
     // floating-point helper in the core (fused multiply-add) without FMA.
     config.wasm_relaxed_simd(false);
+    // Compiled code checks a counter at every loop and function entry and
+    // calls back into the runtime when it has advanced. This is how a
+    // program gives up the CPU when its time slice is over: no interrupt
+    // ever switches tasks.
+    config.epoch_interruption(true);
 }

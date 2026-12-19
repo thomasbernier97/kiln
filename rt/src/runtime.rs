@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use core::marker::PhantomData;
 
-use wasmtime::{Caller, Config, Engine, Linker, Module, Store, Trap, TypedFunc};
+use wasmtime::{Caller, Config, Engine, Linker, Module, Store, Trap, TypedFunc, UpdateDeadline};
 use wasmtime::{WasmParams, WasmResults};
 
 use crate::settings;
@@ -13,6 +13,14 @@ use crate::settings;
 pub trait Host: 'static {
     /// Writes text to the console.
     fn print(&mut self, text: &[u8]);
+
+    /// Called when the program's time slice is over (the compiled code
+    /// noticed the tick counter advance). The core normally lets another
+    /// task run here and returns when it is this program's turn again.
+    /// Returning `false` stops the program with [`TrapKind::Stopped`].
+    fn time_slice_ended(&mut self) -> bool {
+        true
+    }
 }
 
 /// Why a program was stopped.
@@ -22,6 +30,8 @@ pub enum TrapKind {
     DivisionByZero,
     StackOverflow,
     Unreachable,
+    /// The core asked the program to stop at the end of a time slice.
+    Stopped,
     /// Any other reason; see the message.
     Other,
 }
@@ -46,6 +56,7 @@ fn trap_error(error: wasmtime::Error) -> Error {
         Some(Trap::IntegerDivisionByZero) => TrapKind::DivisionByZero,
         Some(Trap::StackOverflow) => TrapKind::StackOverflow,
         Some(Trap::UnreachableCodeReached) => TrapKind::Unreachable,
+        Some(Trap::Interrupt) => TrapKind::Stopped,
         _ => TrapKind::Other,
     };
     Error::Trap(kind, format!("{error}"))
@@ -95,6 +106,12 @@ impl Runtime {
         }
         let engine = Engine::new(&config).map_err(|e| Error::Setup(format!("{e:?}")))?;
         Ok(Self { engine })
+    }
+
+    /// Advances the counter that running programs watch. Safe to call from
+    /// an interrupt handler: it is a single atomic addition.
+    pub fn tick(&self) {
+        self.engine.increment_epoch();
     }
 
     /// Loads native code produced by `kiln-build`.
@@ -149,6 +166,16 @@ impl Program {
             .map_err(start_error)?;
 
         let mut store = Store::new(&self.engine, host);
+        // Call back at the first tick after the program starts running,
+        // and after that one tick at a time.
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_callback(|mut context| {
+            Ok(if context.data_mut().time_slice_ended() {
+                UpdateDeadline::Continue(1)
+            } else {
+                UpdateDeadline::Interrupt
+            })
+        });
         let instance = linker.instantiate(&mut store, &self.module).map_err(|e| {
             if e.is::<Trap>() {
                 trap_error(e)

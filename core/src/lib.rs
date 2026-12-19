@@ -19,8 +19,14 @@ pub mod cmdline;
 #[cfg(target_os = "none")]
 pub mod console;
 pub mod limine;
+#[cfg(target_os = "none")]
+pub mod mail;
 pub mod mem;
+#[cfg(target_os = "none")]
+pub mod percore;
 pub mod sync;
+#[cfg(target_os = "none")]
+pub mod task;
 pub mod testing;
 #[cfg(target_os = "none")]
 pub mod wasm;

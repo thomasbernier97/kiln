@@ -64,10 +64,12 @@ fn in_core_tests_pass() {
     );
     assert_eq!(run.outcome, Outcome::Pass, "the in-core tests did not pass");
 
+    // A passing test prints `test <name> ... ok`, sometimes with a note in
+    // brackets before the `ok`.
     let ok = run
         .serial
         .lines()
-        .filter(|l| l.starts_with("test ") && l.ends_with(" ... ok"))
+        .filter(|l| l.starts_with("test ") && l.contains(" ... ") && l.ends_with("ok"))
         .count();
     let summary = format!("kiln: test result: ok. {ok} passed");
     assert!(
@@ -75,7 +77,7 @@ fn in_core_tests_pass() {
         "summary should match the {ok} tests seen"
     );
     // Tests are gathered by the linker; this catches them silently going missing.
-    assert!(ok >= 32, "expected at least 32 in-core tests, saw {ok}");
+    assert!(ok >= 41, "expected at least 41 in-core tests, saw {ok}");
 }
 
 /// Milestone 1: a deliberate bad memory access prints a diagnosis instead of
@@ -219,7 +221,7 @@ fn a_stack_overflow_in_the_core_prints_a_diagnosis() {
         run.serial
             .contains("kiln: CRASH: double fault (exception 8)")
     );
-    assert!(run.serial.contains("the core's stack overflowed"));
+    assert!(run.serial.contains("a stack in the core overflowed"));
     assert!(run.serial.contains("inside the core's code"));
     assert!(!run.serial.contains("the recursion ended"));
 }
@@ -276,4 +278,28 @@ fn misbehaving_programs_are_stopped_and_the_core_keeps_running() {
         );
     }
     assert!(!run.serial.contains("CRASH"));
+}
+
+/// Milestone 3, on one core: two programs stuck in endless loops share the
+/// core fairly, and two tasks doing floating-point work both get correct
+/// results while being switched between. The checks are in-core tests;
+/// this makes sure each ran and passed, by name.
+#[test]
+fn tasks_share_a_core_fairly_and_keep_their_floating_point_state() {
+    let image = build::image(Mode::Test).expect("building the disk image");
+    let run = qemu::run(&image, &qemu::Options::default()).expect("starting QEMU");
+
+    assert_eq!(run.outcome, Outcome::Pass, "serial output:\n{}", run.serial);
+    for test in [
+        "wasm::tests::two_endless_programs_share_one_core_fairly",
+        "wasm::tests::floating_point_work_survives_task_switches",
+        "task::tests::floating_point_control_settings_are_per_task",
+        "task::tests::each_task_has_its_own_guarded_stack",
+    ] {
+        let passed = run
+            .serial
+            .lines()
+            .any(|l| l.starts_with(&format!("test kiln_core::{test} ... ")) && l.ends_with("ok"));
+        assert!(passed, "missing or failed: {test}\n{}", run.serial);
+    }
 }

@@ -64,6 +64,15 @@ pub unsafe trait Platform: Sync {
     /// As for `protect`, and nothing may still need the contents.
     unsafe fn reset(&self, base: *mut u8, size: usize, access: Access) -> bool;
 
+    /// Reads one of the runtime's two per-thread values (`slot` is 0 or 1)
+    /// for whatever is running on this CPU core now. The core keeps a pair
+    /// per CPU core and swaps them when it switches tasks, so each task
+    /// sees its own. They start as null.
+    fn runtime_slot(&self, slot: usize) -> *mut u8;
+
+    /// Sets one of the runtime's per-thread values.
+    fn set_runtime_slot(&self, slot: usize, value: *mut u8);
+
     /// Gives back a reservation, or part of one, with everything in it.
     ///
     /// # Safety
@@ -207,22 +216,17 @@ pub unsafe fn handle_fault(ip: usize, fp: usize, fault_address: Option<usize>) {
 // ---- Per-thread storage ---------------------------------------------------
 
 // Wasmtime keeps one pointer per thread of execution (slot 0), and a second
-// for component-model async (slot 1). Kiln runs one program at a time on
-// one CPU for now, so two global slots are enough. Milestone 3 makes these
-// per task.
-static TLS: [AtomicPtr<u8>; 2] = [
-    AtomicPtr::new(ptr::null_mut()),
-    AtomicPtr::new(ptr::null_mut()),
-];
+// for component-model async (slot 1). The core stores them per CPU core and
+// swaps them on every task switch.
 
 #[unsafe(no_mangle)]
 extern "C" fn wasmtime_tls_get(slot: usize) -> *mut u8 {
-    TLS[slot].load(Ordering::Relaxed)
+    platform().runtime_slot(slot)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn wasmtime_tls_set(slot: usize, ptr: *mut u8) {
-    TLS[slot].store(ptr, Ordering::Relaxed);
+    platform().set_runtime_slot(slot, ptr);
 }
 
 // ---- Locks ----------------------------------------------------------------

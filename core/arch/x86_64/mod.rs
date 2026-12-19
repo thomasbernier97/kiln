@@ -9,6 +9,8 @@ pub mod fault;
 pub mod paging;
 
 #[cfg(target_os = "none")]
+mod apic;
+#[cfg(target_os = "none")]
 mod cpu;
 #[cfg(target_os = "none")]
 mod interrupts;
@@ -19,6 +21,8 @@ mod port;
 #[cfg(target_os = "none")]
 pub mod serial;
 #[cfg(target_os = "none")]
+mod switch;
+#[cfg(target_os = "none")]
 mod tables;
 
 #[cfg(target_os = "none")]
@@ -28,7 +32,7 @@ pub use hardware::*;
 mod hardware {
     use core::arch::asm;
 
-    use super::{cpu, interrupts, port, tables};
+    use super::{apic, cpu, interrupts, port, tables};
 
     /// How a run inside the emulator ended.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +170,86 @@ mod hardware {
     }
 
     pub use super::interrupts::{FaultHook, set_fault_hook};
+    pub use super::switch::{Context, prepare, switch};
+
+    /// Points this CPU at its own per-core data. See
+    /// [`cpu::set_core_pointer`].
+    ///
+    /// # Safety
+    /// As for [`cpu::set_core_pointer`].
+    pub unsafe fn set_core_pointer(address: usize) {
+        // SAFETY: passed on from the caller.
+        unsafe { cpu::set_core_pointer(address) };
+    }
+
+    /// The address of this CPU's per-core data.
+    #[inline]
+    pub fn core_pointer() -> usize {
+        cpu::core_pointer()
+    }
+
+    /// Switches on this core's interrupt controller and returns the core's
+    /// hardware identifier.
+    pub fn init_interrupt_controller() -> u32 {
+        apic::init();
+        apic::id()
+    }
+
+    /// Starts this core's periodic timer interrupt.
+    pub fn start_timer(hz: u64) {
+        apic::start_timer(hz, crate::clock::spin_for_ns);
+    }
+
+    /// Wakes the core with the given hardware identifier if it is asleep.
+    pub fn wake_core(apic_id: u32) {
+        apic::send(apic_id, apic::WAKE_VECTOR);
+    }
+
+    pub fn enable_interrupts() {
+        // SAFETY: the core has a handler for every interrupt, and handlers
+        // never switch tasks or take locks.
+        unsafe { asm!("sti", options(nomem, nostack)) };
+    }
+
+    pub fn disable_interrupts() {
+        // SAFETY: only delays interrupts.
+        unsafe { asm!("cli", options(nomem, nostack)) };
+    }
+
+    pub fn interrupts_enabled() -> bool {
+        let flags: u64;
+        // SAFETY: reads the flags register by way of the stack.
+        unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(nomem, preserves_flags)) };
+        flags & (1 << 9) != 0
+    }
+
+    /// Runs `f` with interrupts off, restoring the previous setting after.
+    pub fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
+        let were_enabled = interrupts_enabled();
+        disable_interrupts();
+        let result = f();
+        if were_enabled {
+            enable_interrupts();
+        }
+        result
+    }
+
+    /// Enables interrupts and stops the CPU until the next one arrives.
+    /// An interrupt that arrives just before the stop is not missed: the
+    /// CPU only starts accepting interrupts after the instruction that
+    /// follows `sti`, which is the `hlt`.
+    pub fn wait_for_interrupt() {
+        // SAFETY: stops the CPU until an interrupt; touches no memory.
+        unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
+    }
+
+    /// Makes every other core forget its cached page mappings, and waits
+    /// until they have. Needed after removing or restricting a mapping
+    /// that another core may have used. `others` is the number of other
+    /// cores that are running.
+    pub fn flush_other_cores(others: usize) {
+        interrupts::flush_other_cores(others);
+    }
 
     /// How many breakpoint exceptions have been handled.
     pub fn breakpoints_seen() -> u64 {

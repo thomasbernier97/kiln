@@ -72,16 +72,21 @@ unit = "instructions"
 gate = true
 
 # Instructions for 1000 calls from a program into the core and back
-# (loop with a call, minus the same loop without). Measured: 32,015, that
-# is 32 instructions per call.
+# (loop with a call, minus the same loop without). Measured: 31,003, that
+# is 31 instructions per call.
 [import_call_instructions_x1000]
-max = 33_000
+max = 31_500
 unit = "instructions"
 gate = true
 
 # Instructions for 1000 turns of the empty loop in a program, including
-# getting into and out of the program once. Measured: 3,261.
+# getting into and out of the program once. Measured: 10,320.
+#
+# This was 3,261 before Milestone 3. The rise is the price of time slices
+# without interrupts: the compiler now adds a check of the tick counter to
+# every loop, which costs 7 instructions per turn of this (otherwise 3
+# instruction) loop.
 [spin_loop_instructions_x1000]
-max = 3_400
+max = 10_400
 unit = "instructions"
 gate = true

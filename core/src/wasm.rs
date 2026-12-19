@@ -58,7 +58,7 @@ fn paging_access(access: Access) -> Option<paging::Access> {
 /// # Safety
 /// Nothing may use the range's current contents afterwards.
 unsafe fn discard(start: u64, len: u64) -> bool {
-    with_core_space(|space, mem| {
+    let done = with_core_space(|space, mem| {
         // SAFETY: the caller guarantees the contents are no longer used.
         // Each page's cached mapping is dropped before its frame is freed,
         // and every frame mapped in this region was allocated for it alone
@@ -70,7 +70,12 @@ unsafe fn discard(start: u64, len: u64) -> bool {
             })
         }
         .is_ok()
-    })
+    });
+    // Other cores may still have these pages' mappings cached. They must
+    // forget them before the frames, already back with the allocator, can
+    // be handed out again; waiting here, inside this function, ensures it.
+    arch::flush_other_cores(crate::percore::online_count().saturating_sub(1));
+    done
 }
 
 // SAFETY: address ranges come from an allocator over a region nothing else
@@ -151,6 +156,14 @@ unsafe impl Platform for CorePlatform {
         access == Access::None || unsafe { self.protect(base, size, access) }
     }
 
+    fn runtime_slot(&self, slot: usize) -> *mut u8 {
+        crate::percore::current().runtime_slots[slot].get()
+    }
+
+    fn set_runtime_slot(&self, slot: usize, value: *mut u8) {
+        crate::percore::current().runtime_slots[slot].set(value);
+    }
+
     unsafe fn release(&self, base: *mut u8, size: usize) -> bool {
         let Some((start, len)) = page_range(base, size) else {
             return false;
@@ -208,6 +221,16 @@ pub fn load_boot_program(name: &str) -> Result<Program, Error> {
     unsafe { runtime()?.load(code) }
 }
 
+/// Called on every timer tick of the first core: advances the counter that
+/// running programs watch, which makes them yield at their next check.
+pub fn on_tick() {
+    let runtime = RUNTIME.load(Ordering::Acquire);
+    // SAFETY: as in `runtime()`: non-null means a leaked, valid runtime.
+    if let Some(runtime) = unsafe { runtime.as_ref() } {
+        runtime.tick();
+    }
+}
+
 /// A host that writes each piece of text a program prints as one line on
 /// the console.
 pub struct ConsoleHost;
@@ -222,17 +245,36 @@ impl Host for ConsoleHost {
         }
         println!();
     }
+
+    fn time_slice_ended(&mut self) -> bool {
+        crate::task::yield_now();
+        true
+    }
 }
 
-/// A host that keeps what a program prints, for tests.
+/// A host that keeps what a program prints, for tests, and that can be
+/// told to stop its program.
 #[derive(Default)]
 pub struct CapturingHost {
     pub printed: Vec<Vec<u8>>,
+    /// Set to stop the program at the end of its current time slice.
+    pub stop: alloc::sync::Arc<core::sync::atomic::AtomicBool>,
+    /// How many time slices the program has used up.
+    pub slices: u64,
 }
 
 impl Host for CapturingHost {
     fn print(&mut self, text: &[u8]) {
         self.printed.push(text.to_vec());
+    }
+
+    fn time_slice_ended(&mut self) -> bool {
+        self.slices += 1;
+        if self.stop.load(Ordering::Acquire) {
+            return false;
+        }
+        crate::task::yield_now();
+        true
     }
 }
 
@@ -449,6 +491,93 @@ mod tests {
                 assert_eq!(instance.call::<(u32, u32), u32>("add", (1, 1)), Ok(2));
             }
             assert_eq!(frame_stats(), before);
+        }
+    }
+
+    crate::core_test! {
+        /// Milestone 3: two programs stuck in endless loops share one core
+        /// fairly. Nothing interrupts them: each notices the timer's
+        /// counter advance and yields by itself.
+        fn two_endless_programs_share_one_core_fairly() {
+            use core::sync::atomic::AtomicBool;
+            use crate::task;
+
+            let stop = alloc::sync::Arc::new(AtomicBool::new(false));
+            let endless = |stop: &alloc::sync::Arc<AtomicBool>| {
+                let stop = stop.clone();
+                task::spawn(move || {
+                    let program = load_boot_program("first").expect("loading");
+                    let host = CapturingHost { stop, ..Default::default() };
+                    let mut instance = program.start(host).expect("starting");
+                    let result = instance.call::<(), ()>("spin_forever", ());
+                    assert!(matches!(result, Err(Error::Trap(TrapKind::Stopped, _))), "{result:?}");
+                    assert!(instance.host().slices > 50, "the program should have yielded often");
+                })
+            };
+            let (a, b) = (endless(&stop), endless(&stop));
+
+            // A third task keeps time and stops the other two after 400 ms.
+            // (This test's own context does not run again until every task
+            // has finished, so it cannot do that itself.)
+            let timekeeper = {
+                let stop = stop.clone();
+                task::spawn(move || {
+                    let end = crate::clock::now_ns() + 400_000_000;
+                    while crate::clock::now_ns() < end {
+                        task::yield_now();
+                    }
+                    stop.store(true, Ordering::Release);
+                })
+            };
+            for handle in [&a, &b, &timekeeper] {
+                handle.join();
+            }
+
+            let rate = crate::clock::rate();
+            let (a_ms, b_ms) = (rate.ticks_to_ns(a.cpu_ticks()) / 1_000_000, rate.ticks_to_ns(b.cpu_ticks()) / 1_000_000);
+            crate::print!("(ran {a_ms} ms and {b_ms} ms) ");
+            // Each got close to half of the 400 ms; the two differ by under 5%.
+            assert!(a_ms >= 150 && b_ms >= 150, "{a_ms} ms and {b_ms} ms");
+            assert!(a_ms.abs_diff(b_ms) * 20 < a_ms + b_ms, "{a_ms} ms and {b_ms} ms");
+        }
+    }
+
+    crate::core_test! {
+        /// Milestone 3: two tasks do floating-point work, are switched
+        /// between repeatedly, and both get correct results.
+        fn floating_point_work_survives_task_switches() {
+            use core::sync::atomic::AtomicU64;
+            use crate::task;
+
+            const TURNS: u32 = 8_000_000;
+            let seeds = [1.25f64.to_bits(), 7.5f64.to_bits()];
+
+            // The right answers: each calculation run alone, start to finish.
+            let alone = seeds.map(|seed| {
+                start().call::<(u64, u32), u64>("float_work", (seed, TURNS)).expect("float_work")
+            });
+            assert_ne!(alone[0], alone[1]);
+
+            // Now both at once, taking turns on this core.
+            static RESULTS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+            let switches_before = task::switch_count();
+            let tasks: alloc::vec::Vec<task::TaskHandle> = (0..2)
+                .map(|i| {
+                    let seed = seeds[i];
+                    task::spawn(move || {
+                        let mut instance = start();
+                        let result = instance.call::<(u64, u32), u64>("float_work", (seed, TURNS));
+                        RESULTS[i].store(result.expect("float_work"), Ordering::SeqCst);
+                    })
+                })
+                .collect();
+            tasks.iter().for_each(task::TaskHandle::join);
+            let switches = task::switch_count() - switches_before;
+            crate::print!("({switches} switches) ");
+
+            assert!(switches >= 20, "the two calculations should have been interleaved");
+            assert_eq!(RESULTS[0].load(Ordering::SeqCst), alone[0]);
+            assert_eq!(RESULTS[1].load(Ordering::SeqCst), alone[1]);
         }
     }
 

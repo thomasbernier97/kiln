@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::{self, ExitStatus};
 use crate::cmdline::{self, Mode};
-use crate::{clock, limine, mem, println, testing, wasm};
+use crate::{clock, limine, mem, percore, println, testing, wasm};
 
 #[used]
 #[unsafe(link_section = ".limine_requests_start")]
@@ -101,6 +101,9 @@ pub fn entry() -> ! {
     // SAFETY: this is the boot CPU's first and only call, made before
     // anything depends on the CPU tables.
     unsafe { arch::init_boot_cpu() };
+    // SAFETY: called once, here, on the boot core, before anything looks
+    // for per-core data.
+    unsafe { percore::install_boot_core() };
 
     let memory_map = MEMORY_MAP
         .response()
@@ -117,22 +120,22 @@ pub fn entry() -> ! {
     // still on the boot loader's page tables, with its own answers.
     unsafe { mem::init_core_space(memory_map, image) };
 
-    // Leave the boot loader's stack for the core's own, which has a guard
-    // zone below it so that an overflow is caught.
-    // SAFETY: called once, right after the core's address space is set up;
-    // the new stack is freshly mapped and used by nothing else.
-    unsafe {
-        let stack_top = mem::create_core_stack();
-        arch::run_on_stack(stack_top, on_core_stack)
-    }
+    // Leave the boot loader's stack for one of the core's own, which has a
+    // guard zone below it so that an overflow is caught.
+    let stack = mem::stacks::alloc().expect("no memory for the core's stack");
+    // SAFETY: the stack is freshly mapped and used by nothing else.
+    unsafe { arch::run_on_stack(stack.top(), on_core_stack) }
 }
 
 /// The rest of start-up, running on the core's own stack.
 extern "C" fn on_core_stack() -> ! {
     clock::init();
     wasm::init();
-
     let cmdline = CMDLINE.response().map_or("", |r| r.as_str());
+    percore::set_timer_wanted(!cmdline::has_word(cmdline, "count=instructions"));
+    percore::mark_online();
+    percore::start_interrupts();
+
     MAIN_TIMESTAMP.store(arch::timestamp(), Ordering::Relaxed);
     main(cmdline)
 }

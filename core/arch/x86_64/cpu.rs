@@ -61,7 +61,7 @@ pub fn enable_floating_point() {
 const EFER: u32 = 0xc000_0080;
 const EFER_NO_EXECUTE_ENABLE: u64 = 1 << 11;
 
-fn read_msr(register: u32) -> u64 {
+pub fn read_msr(register: u32) -> u64 {
     let (low, high): (u32, u32);
     // SAFETY: reading a model-specific register that exists on every x86-64
     // CPU (callers pass only such registers) has no side effects.
@@ -73,7 +73,7 @@ fn read_msr(register: u32) -> u64 {
 
 /// # Safety
 /// The caller must know that writing `value` to `register` is sound.
-unsafe fn write_msr(register: u32, value: u64) {
+pub unsafe fn write_msr(register: u32, value: u64) {
     // SAFETY: the caller vouches for the effect of the write.
     unsafe {
         asm!("wrmsr", in("ecx") register, in("eax") value as u32, in("edx") (value >> 32) as u32, options(nomem, nostack, preserves_flags));
@@ -95,6 +95,31 @@ pub fn require_no_execute() {
         // only makes the no-execute bit in page tables take effect.
         unsafe { write_msr(EFER, efer | EFER_NO_EXECUTE_ENABLE) };
     }
+}
+
+const GS_BASE: u32 = 0xc000_0101;
+
+/// Makes `address` what this CPU finds through its GS register. Kiln points
+/// each core's GS at that core's own data.
+///
+/// # Safety
+/// `address` must be the address of this core's data, which must begin with
+/// a word holding that same address and must live for ever.
+pub unsafe fn set_core_pointer(address: usize) {
+    // SAFETY: writing the GS base only changes what GS-relative reads see;
+    // the caller guarantees the target is valid.
+    unsafe { write_msr(GS_BASE, address as u64) };
+}
+
+/// The address set by [`set_core_pointer`] on this CPU.
+pub fn core_pointer() -> usize {
+    let address: usize;
+    // SAFETY: reads the first word of this core's data through GS, which
+    // `set_core_pointer` promised holds the data's own address.
+    unsafe {
+        asm!("mov {}, gs:[0]", out(reg) address, options(nostack, preserves_flags, readonly))
+    };
+    address
 }
 
 /// Makes the CPU use the page tables whose top-level table is at `root`.

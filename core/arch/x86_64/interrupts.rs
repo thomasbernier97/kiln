@@ -12,7 +12,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::fault::{self, PageFault};
 use super::tables::{CODE_SELECTOR, DOUBLE_FAULT_STACK, MACHINE_CHECK_STACK, NMI_STACK};
-use super::{ExitStatus, cpu, exit_emulator};
+use super::{ExitStatus, apic, cpu, exit_emulator};
 use crate::println;
 use crate::sync::RacyCell;
 
@@ -226,7 +226,50 @@ extern "C" fn dispatch(frame: &mut TrapFrame) {
             offer_to_runtime(frame);
             crash(frame)
         }
+        TIMER => {
+            crate::percore::on_timer_tick();
+            apic::end_of_interrupt();
+        }
+        // Waking the core is all this interrupt is for.
+        WAKE => apic::end_of_interrupt(),
+        FLUSH => {
+            // SAFETY: reloading the page-table register with its own value
+            // changes no mapping; it only empties the CPU's cache of them.
+            unsafe { cpu::write_cr3(cpu::read_cr3()) };
+            FLUSHES_DONE.fetch_add(1, Ordering::SeqCst);
+            apic::end_of_interrupt();
+        }
+        // A "spurious" interrupt needs no acknowledgement.
+        SPURIOUS => {}
         _ => crash(frame),
+    }
+}
+
+const TIMER: u64 = apic::TIMER_VECTOR as u64;
+const WAKE: u64 = apic::WAKE_VECTOR as u64;
+const FLUSH: u64 = apic::FLUSH_VECTOR as u64;
+const SPURIOUS: u64 = apic::SPURIOUS_VECTOR as u64;
+
+static FLUSHES_DONE: AtomicU64 = AtomicU64::new(0);
+static FLUSH_LOCK: crate::sync::SpinLock<()> = crate::sync::SpinLock::new(());
+
+/// See [`super::flush_other_cores`].
+pub fn flush_other_cores(others: usize) {
+    if others == 0 {
+        return;
+    }
+    let _one_at_a_time = FLUSH_LOCK.lock();
+    let target = FLUSHES_DONE.load(Ordering::SeqCst) + others as u64;
+    apic::send_to_all_others(apic::FLUSH_VECTOR);
+    // The other cores answer within microseconds unless one has interrupts
+    // off for a long time, which would be a bug; say so instead of hanging.
+    let deadline = super::timestamp() + crate::clock::rate().ns_to_ticks(2_000_000_000);
+    while FLUSHES_DONE.load(Ordering::SeqCst) < target {
+        assert!(
+            super::timestamp() < deadline,
+            "a core did not answer a page-mapping flush"
+        );
+        core::hint::spin_loop();
     }
 }
 
@@ -240,6 +283,13 @@ fn offer_to_runtime(frame: &TrapFrame) {
         return;
     }
     let fault_address = (frame.vector == 14).then(cpu::read_cr2);
+    // If the program was running with interrupts on, turn them back on:
+    // the hook does not return here when it claims the fault, and the code
+    // it continues in expects interrupts as they were. An interrupt
+    // arriving while the hook runs is harmless; handlers only count ticks.
+    if frame.rflags & (1 << 9) != 0 {
+        super::enable_interrupts();
+    }
     // SAFETY: a non-zero value was stored by `set_fault_hook` from a
     // `FaultHook`. These four exceptions run on the stack that was in use
     // when they happened (no emergency stack), which is what the hook
@@ -298,8 +348,8 @@ impl CrashReport<'_> {
     /// True if the faulting access or the stack pointer is in the guard
     /// zone below the core's stack.
     fn stack_overflowed(&self) -> bool {
-        crate::mem::in_core_stack_guard(self.fault_address)
-            || crate::mem::in_core_stack_guard(self.frame.rsp)
+        crate::mem::stacks::in_guard(self.fault_address)
+            || crate::mem::stacks::in_guard(self.frame.rsp)
     }
 }
 
@@ -325,7 +375,7 @@ impl fmt::Display for CrashReport<'_> {
             )?,
             8 if self.stack_overflowed() => writeln!(
                 f,
-                "  what:  the core's stack overflowed (it ran into the guard zone below the \
+                "  what:  a stack in the core overflowed (it ran into the guard zone below the \
                  stack; usually runaway recursion)"
             )?,
             8 => writeln!(
