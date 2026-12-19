@@ -22,3 +22,5 @@ pub mod limine;
 pub mod mem;
 pub mod sync;
 pub mod testing;
+#[cfg(target_os = "none")]
+pub mod wasm;

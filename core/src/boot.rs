@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::{self, ExitStatus};
 use crate::cmdline::{self, Mode};
-use crate::{clock, limine, mem, println, testing};
+use crate::{clock, limine, mem, println, testing, wasm};
 
 #[used]
 #[unsafe(link_section = ".limine_requests_start")]
@@ -52,6 +52,10 @@ static TSC_FREQUENCY: limine::Request<limine::TscFrequencyResponse> =
     limine::Request::new(limine::TSC_FREQUENCY);
 
 #[used]
+#[unsafe(link_section = ".limine_requests")]
+static MODULES: limine::ModuleRequest = limine::ModuleRequest::new();
+
+#[used]
 #[unsafe(link_section = ".limine_requests_end")]
 static REQUESTS_END: limine::RequestsEndMarker = limine::RequestsEndMarker::new();
 
@@ -73,6 +77,15 @@ pub fn boot_loader_tsc_hz() -> Option<u64> {
         .response()
         .map(|r| r.frequency)
         .filter(|hz| *hz != 0)
+}
+
+/// The contents of a file the boot loader loaded alongside the core, found
+/// by the end of its path (for example `"/apps/first.cwasm"`).
+pub fn boot_file(path_end: &str) -> Option<&'static [u8]> {
+    MODULES
+        .modules()
+        .find(|file| file.path.ends_with(path_end))
+        .map(|file| file.contents)
 }
 
 /// Called once by `_start`, on the boot CPU, with interrupts off.
@@ -117,6 +130,7 @@ pub fn entry() -> ! {
 /// The rest of start-up, running on the core's own stack.
 extern "C" fn on_core_stack() -> ! {
     clock::init();
+    wasm::init();
 
     let cmdline = CMDLINE.response().map_or("", |r| r.as_str());
     MAIN_TIMESTAMP.store(arch::timestamp(), Ordering::Relaxed);
@@ -126,6 +140,10 @@ extern "C" fn on_core_stack() -> ! {
 /// The core's main function: everything is set up, decide what to do.
 fn main(cmdline: &str) -> ! {
     deliberate_failures(cmdline);
+    if cmdline::has_word(cmdline, "demo=first") {
+        wasm::run_first_program();
+        arch::exit_emulator(ExitStatus::Pass);
+    }
     match cmdline::mode(cmdline) {
         Mode::Run => println!("kiln: core started"),
         Mode::Test => {
@@ -201,6 +219,7 @@ fn run_benchmarks() {
     }
     println!("bench: empty_loop_1000 {best} tsc_ticks");
     report_boot_time();
+    wasm::run_benchmarks();
     println!("bench: done");
 }
 

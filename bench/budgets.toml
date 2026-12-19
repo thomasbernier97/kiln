@@ -39,3 +39,18 @@ gate = false
 max = 2_000_000
 unit = "usec"
 gate = false
+
+# The cost of one call from a program into the core and back, measured as
+# (loop with a call) minus (same loop without), per call. The design target
+# is under 5 ns. This is a timing inside a virtual machine, so it is
+# reported, not gated; the instruction count below is the gate.
+[import_call]
+max = 5_000
+unit = "ps"
+gate = false
+
+# The same measurement in raw time-stamp counter ticks per 1000 calls.
+[import_call_x1000]
+max = 100_000
+unit = "tsc_ticks"
+gate = false

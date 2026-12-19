@@ -14,3 +14,7 @@ name = "kiln"
 path = "src/main.rs"
 test = false
 bench = false
+
+# The runtime is only part of the bootable core; host unit tests do not need it.
+[target.'cfg(target_os = "none")'.dependencies]
+kiln-rt = { path = "../rt" }

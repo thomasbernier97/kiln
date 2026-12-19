@@ -20,10 +20,17 @@ const USAGE: &str =
 
 fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() != Some("image") {
-        return Err(USAGE.into());
+    match args.next().as_deref() {
+        Some("image") => {}
+        Some("precompile") => {
+            let input = PathBuf::from(args.next().ok_or(USAGE)?);
+            let output = PathBuf::from(args.next().ok_or(USAGE)?);
+            return kiln_build::precompile::file(&input, &output);
+        }
+        _ => return Err(USAGE.into()),
     }
     let (mut core, mut output, mut cmdline, mut cache) = (None, None, String::new(), None);
+    let mut programs = Vec::new();
     while let Some(flag) = args.next() {
         let value = args.next().ok_or(USAGE)?;
         match flag.as_str() {
@@ -31,6 +38,15 @@ fn run() -> Result<()> {
             "--output" => output = Some(PathBuf::from(value)),
             "--cmdline" => cmdline = value,
             "--cache" => cache = Some(PathBuf::from(value)),
+            "--program" => {
+                let path = PathBuf::from(value);
+                let name = path
+                    .file_name()
+                    .ok_or(USAGE)?
+                    .to_string_lossy()
+                    .into_owned();
+                programs.push((name, path));
+            }
             _ => return Err(USAGE.into()),
         }
     }
@@ -42,6 +58,7 @@ fn run() -> Result<()> {
         core: &core,
         uefi_loader: &uefi_loader,
         cmdline: &cmdline,
+        programs: &programs,
         output: &output,
     })?;
     println!("{}", output.display());

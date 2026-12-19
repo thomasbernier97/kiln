@@ -2,6 +2,7 @@
 
 pub mod frame;
 pub mod heap;
+pub mod ranges;
 
 #[cfg(target_os = "none")]
 mod core_heap;

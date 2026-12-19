@@ -5,3 +5,17 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[features]
+# Adds the compiler (Cranelift). Used by the host tool `kiln-build`, never by
+# the core: Wasmtime's compiler needs the standard library.
+compile = ["wasmtime/cranelift", "wasmtime/wat"]
+
+[dependencies]
+# The one pinned Wasmtime version. Changing it is its own commit.
+wasmtime = { version = "=51.0.2", default-features = false, features = [
+    "runtime",
+    "custom-virtual-memory",
+    "custom-native-signals",
+    "custom-sync-primitives",
+] }

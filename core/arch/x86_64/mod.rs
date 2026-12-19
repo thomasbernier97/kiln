@@ -152,6 +152,8 @@ mod hardware {
         super::pit::timestamp_ticks_during(pit_ticks)
     }
 
+    pub use super::interrupts::{FaultHook, set_fault_hook};
+
     /// How many breakpoint exceptions have been handled.
     pub fn breakpoints_seen() -> u64 {
         interrupts::breakpoints_seen()

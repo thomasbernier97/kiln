@@ -57,6 +57,30 @@ pub fn core() -> Result<PathBuf> {
         .join("kiln"))
 }
 
+/// Precompiles every program in `apps/` and returns (file name, path) for
+/// each.
+pub fn programs() -> Result<Vec<(String, PathBuf)>> {
+    let source_dir = workspace_root().join("apps");
+    let out_dir = output_dir().join("apps");
+    let mut sources: Vec<PathBuf> = std::fs::read_dir(&source_dir)?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "wat" || e == "wasm"))
+        .collect();
+    sources.sort();
+    let mut programs = Vec::new();
+    for source in sources {
+        let stem = source
+            .file_stem()
+            .expect("a file has a name")
+            .to_string_lossy();
+        let name = format!("{stem}.cwasm");
+        let output = out_dir.join(&name);
+        kiln_build::precompile::file(&source, &output)?;
+        programs.push((name, output));
+    }
+    Ok(programs)
+}
+
 /// Builds everything and returns the path of a disk image for `mode`.
 pub fn image(mode: Mode) -> Result<PathBuf> {
     image_with_cmdline(mode.name(), &format!("mode={}", mode.name()))
@@ -67,6 +91,7 @@ pub fn image(mode: Mode) -> Result<PathBuf> {
 pub fn image_with_cmdline(tag: &str, cmdline: &str) -> Result<PathBuf> {
     let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let core = core()?;
+    let programs = programs()?;
     let out = output_dir();
     let uefi_loader = limine::uefi_loader(&out.join("cache"))?;
     let output = out.join(format!("kiln-{tag}.img"));
@@ -74,6 +99,7 @@ pub fn image_with_cmdline(tag: &str, cmdline: &str) -> Result<PathBuf> {
         core: &core,
         uefi_loader: &uefi_loader,
         cmdline,
+        programs: &programs,
         output: &output,
     })?;
     Ok(output)

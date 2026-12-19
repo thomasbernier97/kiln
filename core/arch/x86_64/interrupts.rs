@@ -8,7 +8,7 @@
 use core::arch::{asm, global_asm};
 use core::fmt;
 use core::mem::size_of;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::fault::{self, PageFault};
 use super::tables::{CODE_SELECTOR, DOUBLE_FAULT_STACK, MACHINE_CHECK_STACK, NMI_STACK};
@@ -201,13 +201,54 @@ pub fn breakpoints_seen() -> u64 {
     BREAKPOINTS.load(Ordering::Relaxed)
 }
 
+/// A function that is told about faults which a running program, rather
+/// than the core, may have caused: `(instruction, frame pointer, address
+/// accessed if it was a page fault)`. It returns only if the fault was not
+/// a program's.
+pub type FaultHook = unsafe fn(u64, u64, Option<u64>);
+
+static FAULT_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_fault_hook(hook: FaultHook) {
+    FAULT_HOOK.store(hook as usize, Ordering::Release);
+}
+
 /// Called by the entry stubs for every interrupt and exception.
 extern "C" fn dispatch(frame: &mut TrapFrame) {
     match frame.vector {
         3 => {
             BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
         }
+        // The faults compiled programs can cause: divide error, invalid
+        // instruction (how compiled code signals a trap), general
+        // protection and page fault. Offer them to the runtime first.
+        0 | 6 | 13 | 14 => {
+            offer_to_runtime(frame);
+            crash(frame)
+        }
         _ => crash(frame),
+    }
+}
+
+/// Gives the runtime the chance to claim a fault. Does not return if it
+/// does: the runtime continues in the core function that called into the
+/// program, abandoning this handler's stack frames.
+fn offer_to_runtime(frame: &TrapFrame) {
+    let hook = FAULT_HOOK.load(Ordering::Acquire);
+    // Not while reporting a crash: the report must never be abandoned.
+    if hook == 0 || CRASH_DEPTH.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    let fault_address = (frame.vector == 14).then(cpu::read_cr2);
+    // SAFETY: a non-zero value was stored by `set_fault_hook` from a
+    // `FaultHook`. These four exceptions run on the stack that was in use
+    // when they happened (no emergency stack), which is what the hook
+    // needs in order to continue further up it. Interrupts were off before
+    // the fault and are still off, so nothing else depends on this handler
+    // returning.
+    unsafe {
+        let hook: FaultHook = core::mem::transmute(hook);
+        hook(frame.rip, frame.rbp, fault_address);
     }
 }
 

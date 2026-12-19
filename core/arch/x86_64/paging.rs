@@ -259,6 +259,121 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// Changes what may be done with `len` bytes of already-mapped memory
+    /// at `virt`. The range must cover whole pages as they were mapped.
+    ///
+    /// # Safety
+    /// As for [`Self::map`] when access is added, and as for
+    /// [`Self::unmap`] (including making the CPU forget cached mappings)
+    /// when access is taken away.
+    pub unsafe fn set_access(
+        &mut self,
+        mem: &mut impl TableMemory,
+        virt: u64,
+        len: u64,
+        access: Access,
+    ) -> Result<(), MapError> {
+        check_range(virt, len)?;
+        if access.write && access.execute {
+            return Err(MapError::WriteAndExecute);
+        }
+        if self.shares_upper_half && virt + len > LOWER_HALF_END {
+            return Err(MapError::BadRange);
+        }
+        let rewrite = |entry: u64| {
+            let mut entry = entry & !(WRITABLE | NO_EXECUTE);
+            if access.write {
+                entry |= WRITABLE;
+            }
+            if !access.execute {
+                entry |= NO_EXECUTE;
+            }
+            entry
+        };
+        let mut offset = 0;
+        while offset < len {
+            let v = virt + offset;
+            // SAFETY: as in `map`.
+            unsafe {
+                let directory = self.walk(mem, v, 1, false)?.ok_or(MapError::NotMapped)?;
+                let entry = &mut (*directory)[index(v, 1)];
+                if *entry & PRESENT == 0 {
+                    return Err(MapError::NotMapped);
+                }
+                if *entry & LARGE != 0 {
+                    if !v.is_multiple_of(PAGE_2M) || len - offset < PAGE_2M {
+                        return Err(MapError::SplitsLargePage);
+                    }
+                    *entry = rewrite(*entry);
+                    offset += PAGE_2M;
+                    continue;
+                }
+                let table = self.walk(mem, v, 0, false)?.ok_or(MapError::NotMapped)?;
+                let entry = &mut (*table)[index(v, 0)];
+                if *entry & PRESENT == 0 {
+                    return Err(MapError::NotMapped);
+                }
+                *entry = rewrite(*entry);
+                offset += PAGE_4K;
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes every mapping inside `len` bytes at `virt`, skipping parts
+    /// that are not mapped, and calls `each(virt, phys, page_size)` for
+    /// each page removed. Stretches with nothing mapped are skipped a whole
+    /// table at a time, so this is fast even for a very large range that is
+    /// mostly empty.
+    ///
+    /// # Safety
+    /// As for [`Self::unmap`].
+    pub unsafe fn unmap_sparse(
+        &mut self,
+        mem: &mut impl TableMemory,
+        virt: u64,
+        len: u64,
+        mut each: impl FnMut(u64, u64, u64),
+    ) -> Result<(), MapError> {
+        check_range(virt, len)?;
+        if self.shares_upper_half && virt + len > LOWER_HALF_END {
+            return Err(MapError::BadRange);
+        }
+        let end = virt.wrapping_add(len); // may be 0: the top of the address space
+        let mut v = virt;
+        'pages: while v != end {
+            let mut table = self.root;
+            for level in (0..4).rev() {
+                let span = 1u64 << (12 + 9 * level);
+                // SAFETY: as in `map`.
+                let entry = unsafe { &mut (*mem.table(table))[index(v, level)] };
+                if *entry & PRESENT == 0 {
+                    // Nothing here: jump to the start of the next entry.
+                    let next = (v & !(span - 1)).wrapping_add(span);
+                    v = if next.wrapping_sub(virt) >= len {
+                        end
+                    } else {
+                        next
+                    };
+                    continue 'pages;
+                }
+                let is_page = level == 0 || (level == 1 && *entry & LARGE != 0);
+                if is_page {
+                    if !v.is_multiple_of(span) || end.wrapping_sub(v) < span {
+                        return Err(MapError::SplitsLargePage);
+                    }
+                    let phys = *entry & ADDRESS & !(span - 1);
+                    *entry = 0;
+                    each(v, phys, span);
+                    v = v.wrapping_add(span);
+                    continue 'pages;
+                }
+                table = *entry & ADDRESS;
+            }
+        }
+        Ok(())
+    }
+
     /// Looks up where `virt` leads, if anywhere.
     pub fn translate(&self, mem: &impl TableMemory, virt: u64) -> Option<Translation> {
         if !is_canonical(virt) {
@@ -707,6 +822,139 @@ mod tests {
         assert_eq!(r, Err(MapError::BadRange));
         let r = unsafe { a.unmap(&mut mem, CORE_BASE, PAGE_4K) };
         assert_eq!(r, Err(MapError::BadRange));
+    }
+
+    #[test]
+    fn set_access_changes_rights_and_keeps_the_mapping() {
+        let mut mem = FakeMemory::new();
+        let mut space = AddressSpace::new_core(&mut mem).unwrap();
+        unsafe {
+            space
+                .map(&mut mem, CORE_BASE, 0x5000, 2 * PAGE_4K, Access::READ_WRITE)
+                .unwrap();
+            space
+                .map(&mut mem, DIRECT_MAP, 0, PAGE_2M, Access::READ_WRITE)
+                .unwrap();
+            space
+                .set_access(&mut mem, CORE_BASE, PAGE_4K, Access::READ_EXECUTE)
+                .unwrap();
+            space
+                .set_access(&mut mem, DIRECT_MAP, PAGE_2M, Access::READ)
+                .unwrap();
+        }
+        let t = space.translate(&mem, CORE_BASE + 4).unwrap();
+        assert_eq!((t.phys, t.access), (0x5004, Access::READ_EXECUTE));
+        let t = space.translate(&mem, CORE_BASE + PAGE_4K).unwrap();
+        assert_eq!((t.phys, t.access), (0x6000, Access::READ_WRITE));
+        let t = space.translate(&mem, DIRECT_MAP + 0x1234).unwrap();
+        assert_eq!(
+            (t.phys, t.access, t.page_size),
+            (0x1234, Access::READ, PAGE_2M)
+        );
+
+        let mut set = |virt, len, access| unsafe { space.set_access(&mut mem, virt, len, access) };
+        assert_eq!(
+            set(CORE_BASE + 2 * PAGE_4K, PAGE_4K, Access::READ),
+            Err(MapError::NotMapped)
+        );
+        assert_eq!(
+            set(DIRECT_MAP, PAGE_4K, Access::READ),
+            Err(MapError::SplitsLargePage)
+        );
+        let both = Access {
+            write: true,
+            execute: true,
+        };
+        assert_eq!(
+            set(CORE_BASE, PAGE_4K, both),
+            Err(MapError::WriteAndExecute)
+        );
+    }
+
+    #[test]
+    fn unmap_sparse_removes_scattered_pages_from_a_huge_range() {
+        let mut mem = FakeMemory::new();
+        let mut space = AddressSpace::new_core(&mut mem).unwrap();
+        let base = 0xffff_e000_0000_0000_u64;
+        let gib = 1u64 << 30;
+        unsafe {
+            space
+                .map(&mut mem, base, 0x10_0000, 3 * PAGE_4K, Access::READ_WRITE)
+                .unwrap();
+            space
+                .map(
+                    &mut mem,
+                    base + 5 * gib,
+                    0x40_0000,
+                    PAGE_2M,
+                    Access::READ_WRITE,
+                )
+                .unwrap();
+            space
+                .map(&mut mem, base + 600 * gib, 0x90_0000, PAGE_4K, Access::READ)
+                .unwrap();
+            // Just outside the range on either side: must survive.
+            space
+                .map(&mut mem, base - PAGE_4K, 0x1000, PAGE_4K, Access::READ)
+                .unwrap();
+            space
+                .map(&mut mem, base + 700 * gib, 0x2000, PAGE_4K, Access::READ)
+                .unwrap();
+        }
+        let mut removed = std::vec::Vec::new();
+        unsafe {
+            space
+                .unmap_sparse(&mut mem, base, 700 * gib, |v, p, size| {
+                    removed.push((v - base, p, size))
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            removed,
+            [
+                (0, 0x10_0000, PAGE_4K),
+                (PAGE_4K, 0x10_1000, PAGE_4K),
+                (2 * PAGE_4K, 0x10_2000, PAGE_4K),
+                (5 * gib, 0x40_0000, PAGE_2M),
+                (600 * gib, 0x90_0000, PAGE_4K),
+            ]
+        );
+        assert!(space.translate(&mem, base).is_none());
+        assert!(space.translate(&mem, base + 5 * gib).is_none());
+        assert!(space.translate(&mem, base - PAGE_4K).is_some());
+        assert!(space.translate(&mem, base + 700 * gib).is_some());
+
+        // An empty range is fine, and so is one ending at the very top.
+        unsafe {
+            space
+                .unmap_sparse(&mut mem, base, 700 * gib, |_, _, _| panic!("nothing left"))
+                .unwrap();
+            let top = 0xffff_ffff_ffff_f000_u64;
+            space
+                .map(&mut mem, top, 0x3000, PAGE_4K, Access::READ)
+                .unwrap();
+            let mut count = 0;
+            space
+                .unmap_sparse(&mut mem, top - gib, gib + PAGE_4K, |_, _, _| count += 1)
+                .unwrap();
+            assert_eq!(count, 1);
+        }
+    }
+
+    #[test]
+    fn unmap_sparse_will_not_split_a_2m_page() {
+        let mut mem = FakeMemory::new();
+        let mut space = AddressSpace::new_core(&mut mem).unwrap();
+        unsafe {
+            space
+                .map(&mut mem, DIRECT_MAP, 0, PAGE_2M, Access::READ_WRITE)
+                .unwrap();
+            let r = space.unmap_sparse(&mut mem, DIRECT_MAP, PAGE_4K, |_, _, _| {});
+            assert_eq!(r, Err(MapError::SplitsLargePage));
+            let r = space.unmap_sparse(&mut mem, DIRECT_MAP + PAGE_4K, PAGE_2M, |_, _, _| {});
+            assert_eq!(r, Err(MapError::SplitsLargePage));
+        }
+        assert!(space.translate(&mem, DIRECT_MAP).is_some());
     }
 
     #[test]

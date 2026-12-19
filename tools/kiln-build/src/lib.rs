@@ -1,8 +1,9 @@
 //! Host-side build steps for Kiln: fetching the boot loader and assembling
-//! the disk image. Precompiling WebAssembly arrives in Milestone 2.
+//! the disk image, and precompiling WebAssembly programs.
 
 pub mod image;
 pub mod limine;
+pub mod precompile;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;

@@ -75,7 +75,7 @@ fn in_core_tests_pass() {
         "summary should match the {ok} tests seen"
     );
     // Tests are gathered by the linker; this catches them silently going missing.
-    assert!(ok >= 20, "expected at least 20 in-core tests, saw {ok}");
+    assert!(ok >= 32, "expected at least 32 in-core tests, saw {ok}");
 }
 
 /// Milestone 1: a deliberate bad memory access prints a diagnosis instead of
@@ -222,4 +222,58 @@ fn a_stack_overflow_in_the_core_prints_a_diagnosis() {
     assert!(run.serial.contains("the core's stack overflowed"));
     assert!(run.serial.contains("inside the core's code"));
     assert!(!run.serial.contains("the recursion ended"));
+}
+
+/// Milestone 2: a precompiled WebAssembly module, running in supervisor
+/// mode inside the core, prints through its import.
+#[test]
+fn first_program_prints_through_its_import() {
+    let image = build::image_with_cmdline("demo-first", "mode=run demo=first")
+        .expect("building the disk image");
+    let run = qemu::run(&image, &qemu::Options::default()).expect("starting QEMU");
+
+    println!(
+        "--- serial output ({:.1} s) ---\n{}---",
+        run.elapsed.as_secs_f64(),
+        run.serial
+    );
+    assert_eq!(run.outcome, Outcome::Pass);
+    let lines: Vec<&str> = run.serial.lines().collect();
+    let hello = lines.iter().position(|l| *l == "hello from WebAssembly");
+    let finished = lines
+        .iter()
+        .position(|l| *l == "kiln: the program finished");
+    assert!(
+        hello.is_some(),
+        "the program's line should appear on the console"
+    );
+    assert!(
+        hello < finished,
+        "the core should carry on after the program"
+    );
+}
+
+/// Milestone 2: an out-of-bounds memory access, a division by zero and a
+/// stack overflow each end the program and leave the core running. The
+/// checks themselves are in-core tests; this makes sure each one ran and
+/// passed, by name.
+#[test]
+fn misbehaving_programs_are_stopped_and_the_core_keeps_running() {
+    let image = build::image(Mode::Test).expect("building the disk image");
+    let run = qemu::run(&image, &qemu::Options::default()).expect("starting QEMU");
+
+    assert_eq!(run.outcome, Outcome::Pass, "serial output:\n{}", run.serial);
+    for test in [
+        "out_of_bounds_memory_access_ends_the_program_not_the_core",
+        "division_by_zero_ends_the_program_not_the_core",
+        "stack_overflow_ends_the_program_not_the_core",
+    ] {
+        let line = format!("test kiln_core::wasm::tests::{test} ... ok");
+        assert!(
+            run.serial.contains(&line),
+            "missing: {line}\n{}",
+            run.serial
+        );
+    }
+    assert!(!run.serial.contains("CRASH"));
 }

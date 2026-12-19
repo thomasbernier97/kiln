@@ -250,6 +250,84 @@ impl StackSizeRequest {
     }
 }
 
+/// Asks the boot loader for the extra files ("modules") listed in its
+/// configuration. Kiln uses them to carry precompiled programs.
+#[repr(C, align(8))]
+pub struct ModuleRequest {
+    id: [u64; 4],
+    revision: u64,
+    response: UnsafeCell<*const ModuleResponse>,
+    internal_module_count: u64,
+    internal_modules: *const u8,
+}
+
+// SAFETY: as for `Request`.
+unsafe impl Sync for ModuleRequest {}
+
+impl ModuleRequest {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self {
+            id: [
+                COMMON_MAGIC[0],
+                COMMON_MAGIC[1],
+                0x3e7e279702be32af,
+                0xca1c4f3bd1280cee,
+            ],
+            revision: 0,
+            response: UnsafeCell::new(core::ptr::null()),
+            internal_module_count: 0,
+            internal_modules: core::ptr::null(),
+        }
+    }
+
+    /// The modules the boot loader loaded.
+    pub fn modules(&self) -> impl Iterator<Item = BootFile> {
+        // SAFETY: as for `Request::response`.
+        let response = unsafe { self.response.get().read_volatile().as_ref() };
+        let files: &'static [*const File] = match response {
+            // SAFETY: the protocol says `modules` points to `module_count`
+            // valid pointers, in memory that stays valid.
+            Some(r) => unsafe { core::slice::from_raw_parts(r.modules, r.module_count as usize) },
+            None => &[],
+        };
+        // SAFETY: each pointer is to a valid file record whose `address`,
+        // `size` and `path` describe memory the boot loader loaded and that
+        // the memory map marks as holding the core and its modules, which
+        // the core never reuses.
+        files.iter().map(|file| unsafe {
+            let file = &**file;
+            BootFile {
+                path: CStr::from_ptr(file.path).to_str().unwrap_or(""),
+                contents: core::slice::from_raw_parts(file.address, file.size as usize),
+            }
+        })
+    }
+}
+
+#[repr(C)]
+struct ModuleResponse {
+    revision: u64,
+    module_count: u64,
+    modules: *const *const File,
+}
+
+/// The start of the protocol's file record; later fields are not used.
+#[repr(C)]
+struct File {
+    revision: u64,
+    address: *const u8,
+    size: u64,
+    path: *const c_char,
+}
+
+/// A file the boot loader loaded into memory.
+#[derive(Clone, Copy)]
+pub struct BootFile {
+    pub path: &'static str,
+    pub contents: &'static [u8],
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +348,8 @@ mod tests {
         assert_eq!(size_of::<BootloaderPerformanceResponse>(), 32);
         assert_eq!(size_of::<TscFrequencyResponse>(), 16);
         assert_eq!(size_of::<StackSizeRequest>(), 56);
+        assert_eq!(size_of::<ModuleRequest>(), 64);
+        assert!(ModuleRequest::new().modules().next().is_none());
     }
 
     #[test]
