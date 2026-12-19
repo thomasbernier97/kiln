@@ -30,6 +30,8 @@ Ask the owner before:
 
 - Risk first, always bootable. The main branch boots and passes its tests
   after every commit. Small commits with clear messages. Push after each step.
+- Never push a commit until the GitHub check on the previous push is green.
+- Any test that is heavy enough to disturb timing-sensitive tests runs alone.
 - Every "Done when" item is an automated test in the repository, not a manual
   check.
 - Logic that can run on the host (allocators, queues, scheduler data
