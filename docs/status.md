@@ -4,9 +4,8 @@ Last updated: 2026-12-19
 
 ## Where we are
 
-**Phase A, Milestone 2: built and tested, with one item open.** The
-import-call timing against the 5 ns target has not been taken yet. It waits
-for the owner to quiet the machine.
+**Phase A, Milestone 2 complete. Waiting for the owner's review before
+Milestone 3.**
 
 Native compiled WebAssembly runs in supervisor mode inside the core. The
 Pulley fallback was not needed.
@@ -16,7 +15,7 @@ Pulley fallback was not needed.
 | Before any code: tools, repository, documents, upstream reading | Done |
 | Milestone 0: Workshop | Done, accepted |
 | Milestone 1: Boot and core skeleton | Done, accepted |
-| Milestone 2: First WebAssembly in supervisor mode | Built; timing measurement open |
+| Milestone 2: First WebAssembly in supervisor mode | Done, awaiting review |
 | Milestone 3: Tasks and cores | Not started |
 
 ## Carried forward
@@ -48,7 +47,7 @@ Things promised for a later milestone, kept here so they are not forgotten.
 | --- | --- | --- |
 | A precompiled module prints through its import | `tests/boot.rs`: `first_program_prints_through_its_import`; in-core: `precompiled_module_prints_through_its_import` | Passes |
 | An out-of-bounds memory access, a division by zero and a stack overflow each end the program and leave the core running | `tests/boot.rs`: `misbehaving_programs_are_stopped_and_the_core_keeps_running`, which checks the three in-core tests by name. Each in-core test calls the program again after the trap | Passes |
-| The cost of one import call is measured against the 5 ns target | `cargo xtask bench` reports `import_call`. **Official measurement not yet taken** | Open |
+| The cost of one import call is measured against the 5 ns target | `cargo xtask bench` reports `import_call`; ten runs recorded below | Measured: on track |
 | A host-side experiment confirms whether Cranelift builds as a WebAssembly program, recorded in `docs/` | `experiments/cranelift-as-wasm/`, result in `docs/notes/cranelift-as-wasm.md`. Not part of CI | Done: yes, it builds and runs |
 
 Also delivered in this milestone, at the owner's request:
@@ -115,12 +114,36 @@ Taken on the owner's machine, QEMU 11.1.4 with KVM, 2026-12-19.
 
 | What | Value |
 | --- | --- |
-| Import call (design target: under 5 ns) | **Not yet officially measured.** Harness check runs on a non-quiet machine gave 2.5 to 2.6 ns |
+| Import call (design target: under 5 ns) | 2.35 to 3.02 ns over ten runs, median 2.39 ns. **On track.** See below |
 | Firmware hand-off to the core's main function | 50 to 215 ms depending on machine load; the core's share is steady at 16 to 17 ms |
 | A one-second wait in the core, timed from outside | 1.001 s |
 | Trusted core size | 2,973 of 25,000 lines of non-test code, plus 1,401 lines of tests |
 
-No design target has a verdict yet.
+#### Import call: the ten runs
+
+Machine quiet (load average 0.75 at the start), AMD Ryzen 9 5900X,
+"performance" frequency setting, QEMU with KVM. Each run is the shortest of
+nine rounds of one million calls, minus the same loop without the call.
+
+| Run | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ns per call | 2.38 | 3.02 | 2.35 | 2.39 | 2.35 | 2.38 | 3.02 | 3.02 | 2.39 | 2.39 |
+
+Lowest 2.35 ns, median 2.39 ns, highest 3.02 ns. The instruction count was
+32 per call in every run.
+
+The results fall into two groups: seven runs at 2.35 to 2.39 ns and three
+at 3.02 ns, with nothing in between. The instruction count is the same in
+both, so the difference is in how fast the CPU runs the same instructions,
+not in what Kiln does. The cause has not been investigated; likely
+candidates are which CPU core QEMU happened to run on and where the
+program's code landed in memory.
+
+Verdict against the 5 ns design target: **on track**. Every run is under
+the target, the slowest by about 40%. This is inside a virtual machine;
+"met" waits for bare metal.
+
+GitHub's machines gave 3.4 ns in the one run looked at.
 
 ## Open questions and risks
 
