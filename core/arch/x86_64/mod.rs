@@ -13,6 +13,8 @@ mod cpu;
 #[cfg(target_os = "none")]
 mod interrupts;
 #[cfg(target_os = "none")]
+mod pit;
+#[cfg(target_os = "none")]
 mod port;
 #[cfg(target_os = "none")]
 pub mod serial;
@@ -111,6 +113,12 @@ mod hardware {
     /// space.
     pub fn flush_page(virt: u64) {
         cpu::flush_page(virt);
+    }
+
+    /// Returns how many time-stamp counter ticks pass while the PC timer
+    /// chip counts `pit_ticks` ticks. Used to calibrate the clock.
+    pub fn timestamp_ticks_during(pit_ticks: u16) -> u64 {
+        super::pit::timestamp_ticks_during(pit_ticks)
     }
 
     /// How many breakpoint exceptions have been handled.

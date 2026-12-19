@@ -74,7 +74,8 @@ fn in_core_tests_pass() {
         run.serial.contains(&summary),
         "summary should match the {ok} tests seen"
     );
-    assert!(ok >= 4, "expected at least 4 in-core tests, saw {ok}");
+    // Tests are gathered by the linker; this catches them silently going missing.
+    assert!(ok >= 19, "expected at least 19 in-core tests, saw {ok}");
 }
 
 /// Milestone 1: a deliberate bad memory access prints a diagnosis instead of
@@ -132,4 +133,69 @@ fn a_write_to_read_only_memory_prints_a_diagnosis() {
             .contains("which is mapped but does not allow that")
     );
     assert!(!run.serial.contains("the write did not fault"));
+}
+
+/// Milestone 1: the time from firmware hand-off to the core's main function
+/// is measured. (`cargo xtask bench` reports it; docs/status.md records it.)
+#[test]
+fn boot_time_is_measured() {
+    let image = build::image(Mode::Bench).expect("building the disk image");
+    let run = qemu::run(&image, &qemu::Options::default()).expect("starting QEMU");
+
+    println!(
+        "--- serial output ({:.1} s) ---\n{}---",
+        run.elapsed.as_secs_f64(),
+        run.serial
+    );
+    assert_eq!(run.outcome, Outcome::Pass);
+    let (results, done) = xtask::bench::parse_results(&run.serial).expect("benchmark output");
+    assert!(done);
+    let usec = |name: &str| {
+        let found = results.iter().find(|r| r.name == name);
+        let found = found.unwrap_or_else(|| panic!("no `{name}` measurement"));
+        assert_eq!(found.unit, "usec");
+        found.value
+    };
+    let core = usec("boot_core_entry_to_main");
+    let loader = usec("boot_loader");
+    let total = usec("boot_handoff_to_main");
+    assert_eq!(total, loader + core);
+    // Sanity: not zero, and not longer than the whole run took.
+    let whole_run = run.elapsed.as_micros() as u64;
+    assert!(core > 0 && core < whole_run, "core part: {core} usec");
+    assert!(
+        loader > 0 && loader < whole_run,
+        "boot loader part: {loader} usec"
+    );
+}
+
+/// The core's calibrated clock agrees with this machine's clock: a
+/// one-second wait inside the core takes about one second outside it.
+#[test]
+fn the_calibrated_clock_keeps_real_time() {
+    let image = build::image_with_cmdline("selftest-sleep", "mode=run selftest=sleep")
+        .expect("building the disk image");
+    let run = qemu::run(&image, &qemu::Options::default()).expect("starting QEMU");
+
+    println!(
+        "--- serial output ({:.1} s) ---\n{}---",
+        run.elapsed.as_secs_f64(),
+        run.serial
+    );
+    assert_eq!(run.outcome, Outcome::Pass);
+    let start = run.arrival_of("kiln: sleep start").expect("start marker");
+    let end = run.arrival_of("kiln: sleep end").expect("end marker");
+    let waited = (end - start).as_secs_f64();
+    println!("the core's one-second wait took {waited:.3} s on this machine's clock");
+    // A clock that ran fast would finish early; that can never be explained
+    // by this machine being busy, so the lower limit is tight. The upper
+    // limit allows for delays in output reaching this test.
+    assert!(
+        waited > 0.98,
+        "the core's clock runs fast: 1 s took {waited:.3} s"
+    );
+    assert!(
+        waited < 1.30,
+        "the core's clock runs slow: 1 s took {waited:.3} s"
+    );
 }

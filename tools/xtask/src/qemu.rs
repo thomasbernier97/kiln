@@ -43,6 +43,27 @@ pub struct Run {
     /// Everything the machine wrote to its serial port.
     pub serial: String,
     pub elapsed: Duration,
+    /// The serial output as it arrived, and when each piece arrived: the
+    /// number of bytes received so far and the time since QEMU started.
+    raw: Vec<u8>,
+    arrivals: Vec<(usize, Duration)>,
+}
+
+impl Run {
+    /// When `text` had fully arrived on the serial port, measured from the
+    /// start of QEMU.
+    pub fn arrival_of(&self, text: &str) -> Option<Duration> {
+        let needle = text.as_bytes();
+        let position = self.raw.windows(needle.len()).position(|w| w == needle)?;
+        arrival_time(&self.arrivals, position + needle.len())
+    }
+}
+
+fn arrival_time(arrivals: &[(usize, Duration)], end: usize) -> Option<Duration> {
+    arrivals
+        .iter()
+        .find(|(received, _)| *received >= end)
+        .map(|(_, when)| *when)
 }
 
 pub struct Options {
@@ -178,19 +199,21 @@ pub fn run(image: &Path, options: &Options) -> Result<Run> {
     let echo = options.echo;
     let reader = std::thread::spawn(move || {
         let mut serial = Vec::new();
+        let mut arrivals = Vec::new();
         let mut chunk = [0u8; 4096];
         while let Ok(n) = stdout.read(&mut chunk) {
             if n == 0 {
                 break;
             }
             serial.extend_from_slice(&chunk[..n]);
+            arrivals.push((serial.len(), started.elapsed()));
             if echo {
                 let mut out = std::io::stdout().lock();
                 let _ = out.write_all(&chunk[..n]);
                 let _ = out.flush();
             }
         }
-        serial
+        (serial, arrivals)
     });
 
     let status = loop {
@@ -205,7 +228,7 @@ pub fn run(image: &Path, options: &Options) -> Result<Run> {
         std::thread::sleep(Duration::from_millis(10));
     };
     let elapsed = started.elapsed();
-    let serial = reader.join().unwrap_or_default();
+    let (raw, arrivals) = reader.join().unwrap_or_default();
     let _ = fs::remove_file(&vars);
 
     let outcome = match status {
@@ -214,8 +237,10 @@ pub fn run(image: &Path, options: &Options) -> Result<Run> {
     };
     Ok(Run {
         outcome,
-        serial: clean(&serial),
+        serial: clean(&raw),
         elapsed,
+        raw,
+        arrivals,
     })
 }
 
@@ -260,6 +285,17 @@ mod tests {
             Outcome::Unexpected(Some(1))
         );
         assert_eq!(Outcome::from_exit_code(None), Outcome::Unexpected(None));
+    }
+
+    #[test]
+    fn arrival_time_is_that_of_the_piece_completing_the_text() {
+        let ms = Duration::from_millis;
+        let arrivals = [(10, ms(5)), (20, ms(9)), (35, ms(30))];
+        assert_eq!(arrival_time(&arrivals, 1), Some(ms(5)));
+        assert_eq!(arrival_time(&arrivals, 10), Some(ms(5)));
+        assert_eq!(arrival_time(&arrivals, 11), Some(ms(9)));
+        assert_eq!(arrival_time(&arrivals, 35), Some(ms(30)));
+        assert_eq!(arrival_time(&arrivals, 36), None);
     }
 
     #[test]

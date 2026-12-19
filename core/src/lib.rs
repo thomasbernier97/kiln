@@ -14,6 +14,7 @@ pub mod arch;
 
 #[cfg(target_os = "none")]
 pub mod boot;
+pub mod clock;
 pub mod cmdline;
 #[cfg(target_os = "none")]
 pub mod console;

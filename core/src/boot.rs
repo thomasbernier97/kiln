@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::{self, ExitStatus};
 use crate::cmdline::{self, Mode};
-use crate::{limine, mem, println, testing};
+use crate::{clock, limine, mem, println, testing};
 
 #[used]
 #[unsafe(link_section = ".limine_requests_start")]
@@ -42,6 +42,16 @@ static EXECUTABLE_ADDRESS: limine::Request<limine::ExecutableAddressResponse> =
 static STACK_SIZE: limine::StackSizeRequest = limine::StackSizeRequest::new(256 * 1024);
 
 #[used]
+#[unsafe(link_section = ".limine_requests")]
+static BOOTLOADER_PERFORMANCE: limine::Request<limine::BootloaderPerformanceResponse> =
+    limine::Request::new(limine::BOOTLOADER_PERFORMANCE);
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+static TSC_FREQUENCY: limine::Request<limine::TscFrequencyResponse> =
+    limine::Request::new(limine::TSC_FREQUENCY);
+
+#[used]
 #[unsafe(link_section = ".limine_requests_end")]
 static REQUESTS_END: limine::RequestsEndMarker = limine::RequestsEndMarker::new();
 
@@ -51,6 +61,18 @@ static ENTRY_TIMESTAMP: AtomicU64 = AtomicU64::new(0);
 /// The time-stamp counter at hand-off from the boot loader.
 pub fn entry_timestamp() -> u64 {
     ENTRY_TIMESTAMP.load(Ordering::Relaxed)
+}
+
+/// The time-stamp counter when the core's main function started.
+static MAIN_TIMESTAMP: AtomicU64 = AtomicU64::new(0);
+
+/// The boot loader's own estimate of the time-stamp counter's rate, if it
+/// gave one.
+pub fn boot_loader_tsc_hz() -> Option<u64> {
+    TSC_FREQUENCY
+        .response()
+        .map(|r| r.frequency)
+        .filter(|hz| *hz != 0)
 }
 
 /// Called once by `_start`, on the boot CPU, with interrupts off.
@@ -82,7 +104,10 @@ pub fn entry() -> ! {
     // still on the boot loader's page tables, with its own answers.
     unsafe { mem::init_core_space(memory_map, image) };
 
+    clock::init();
+
     let cmdline = CMDLINE.response().map_or("", |r| r.as_str());
+    MAIN_TIMESTAMP.store(arch::timestamp(), Ordering::Relaxed);
     main(cmdline)
 }
 
@@ -114,6 +139,14 @@ fn deliberate_failures(cmdline: &str) {
         println!("kiln: the write did not fault");
         arch::exit_emulator(ExitStatus::Fail);
     }
+    if cmdline::has_word(cmdline, "selftest=sleep") {
+        // Lets the test suite compare the core's clock with the clock of
+        // the machine running QEMU.
+        println!("kiln: sleep start");
+        clock::spin_for_ns(1_000_000_000);
+        println!("kiln: sleep end");
+        arch::exit_emulator(ExitStatus::Pass);
+    }
     if cmdline::has_word(cmdline, "selftest=writeconst") {
         static CONSTANT: u64 = 7;
         println!("kiln: writing to read-only memory, as requested by selftest=writeconst");
@@ -139,7 +172,37 @@ fn run_benchmarks() {
         best = best.min(arch::timestamp() - start);
     }
     println!("bench: empty_loop_1000 {best} tsc_ticks");
+    report_boot_time();
     println!("bench: done");
+}
+
+/// Reports how long start-up took, in three parts:
+///
+/// - firmware: from machine reset until the firmware started the boot loader
+/// - boot loader: from then until it handed over to the core
+/// - core: from hand-off until the core's main function
+///
+/// The first two come from the boot loader's own measurements. "Firmware
+/// hand-off to main" is the boot loader part plus the core part.
+fn report_boot_time() {
+    let rate = clock::rate();
+    let core_ticks = MAIN_TIMESTAMP.load(Ordering::Relaxed) - entry_timestamp();
+    let core_usec = rate.ticks_to_ns(core_ticks) / 1000;
+    println!("bench: boot_core_entry_to_main {core_usec} usec");
+    match BOOTLOADER_PERFORMANCE.response() {
+        Some(boot) => {
+            let firmware_usec = boot.init_usec.saturating_sub(boot.reset_usec);
+            let loader_usec = boot.exec_usec.saturating_sub(boot.init_usec);
+            println!("bench: boot_firmware {firmware_usec} usec");
+            println!("bench: boot_loader {loader_usec} usec");
+            println!(
+                "bench: boot_handoff_to_main {} usec",
+                loader_usec + core_usec
+            );
+        }
+        None => println!("kiln: the boot loader gave no timings"),
+    }
+    println!("kiln: time-stamp counter calibrated at {} Hz", rate.hz());
 }
 
 #[panic_handler]

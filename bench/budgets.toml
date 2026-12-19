@@ -10,3 +10,32 @@
 max = 20_000
 unit = "tsc_ticks"
 gate = false
+
+# Start-up times, measured with the virtual machine's clock. They depend on
+# the machine and how busy it is, so they are reported, not gated.
+#
+# From the boot loader handing over until the core's main function. Most of
+# it is the 15 ms clock calibration.
+[boot_core_entry_to_main]
+max = 50_000
+unit = "usec"
+gate = false
+
+# From machine reset until the firmware starts the boot loader.
+[boot_firmware]
+max = 5_000_000
+unit = "usec"
+gate = false
+
+# From the firmware starting the boot loader until it hands over.
+[boot_loader]
+max = 2_000_000
+unit = "usec"
+gate = false
+
+# Firmware hand-off to the core's main function: the two parts above that
+# Kiln can influence, added together.
+[boot_handoff_to_main]
+max = 2_000_000
+unit = "usec"
+gate = false
