@@ -139,7 +139,7 @@ a core other than the one that last used it.
 Checked by sabotage: with the "make other cores forget" step removed, the
 test fails after 14 programs.
 
-A 15-second version runs in the normal checks.
+A 15-second version runs in the normal checks (in `tests/heavy.rs`).
 
 ### Item 7: 12 cores
 
@@ -348,6 +348,15 @@ What each one measures, and what it leaves out:
   output to `target/kiln/timeouts/` (uploaded by CI on failure). It has not
   recurred. Clean full runs since the change: about 14 locally and 8 on
   GitHub. This item stays open until it has a cause or 50 clean full runs.
+- **The timing-sensitive tests can fail on an overloaded machine.** The
+  first two hardening commits failed on GitHub: the new one-minute message
+  test and the stress test, each keeping four virtual cores busy, ran at
+  the same time as eleven other virtual machines on a 4-CPU runner. Two
+  in-core tests then failed, correctly: clock calibration (3.25 GHz
+  measured against the boot loader's 2.60 GHz) and timer ticks (8 to 10 in
+  20 ms instead of 20). The heavy tests now run in their own test program,
+  one at a time, after the others. The lesson stands: Kiln's tests assume
+  the virtual machine gets the CPU it asks for.
 - **The two-speed import-call timing is not fully explained.** It is a
   host-side effect that disappears when QEMU is pinned; see
   `docs/notes/two-speed-timing.md`.
