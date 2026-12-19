@@ -54,3 +54,34 @@ gate = false
 max = 100_000
 unit = "tsc_ticks"
 gate = false
+
+# ---- Instruction counts -------------------------------------------------
+#
+# Measured under QEMU's emulator in instruction-counting mode, where the
+# virtual CPU's time-stamp counter advances by exactly one per instruction.
+# The numbers are the same on every machine and every run, so they are
+# gated: a change that makes one of these paths longer fails CI. Each
+# budget is the measured value plus a little headroom; when a value goes
+# down for good, lower its budget to match.
+
+# Checks the counting itself: a loop of exactly 2000 instructions, plus the
+# few instructions needed to read the counter. Measured: 2007.
+[counted_loop_2000]
+max = 2_010
+unit = "instructions"
+gate = true
+
+# Instructions for 1000 calls from a program into the core and back
+# (loop with a call, minus the same loop without). Measured: 32,015, that
+# is 32 instructions per call.
+[import_call_instructions_x1000]
+max = 33_000
+unit = "instructions"
+gate = true
+
+# Instructions for 1000 turns of the empty loop in a program, including
+# getting into and out of the program once. Measured: 3,261.
+[spin_loop_instructions_x1000]
+max = 3_400
+unit = "instructions"
+gate = true

@@ -149,7 +149,7 @@ fn main(cmdline: &str) -> ! {
         Mode::Test => {
             testing::run_all();
         }
-        Mode::Bench => run_benchmarks(),
+        Mode::Bench => run_benchmarks(cmdline),
     }
     arch::exit_emulator(ExitStatus::Pass)
 }
@@ -207,19 +207,32 @@ fn endless_recursion(depth: u64) -> u64 {
 }
 
 /// Benchmarks print one line each: `bench: <name> <value> <unit>`.
-fn run_benchmarks() {
-    // Checks the harness itself: the cost of 1000 turns of an empty loop.
-    let mut best = u64::MAX;
-    for _ in 0..20 {
-        let start = arch::timestamp();
-        for i in 0..1000u64 {
-            black_box(i);
+///
+/// There are two sets. Normally the core reports timings. When started
+/// with `count=instructions` (under QEMU's instruction-counting mode, where
+/// the time-stamp counter advances by one per instruction) it reports
+/// instruction counts instead, which are exactly repeatable and so can be
+/// held to a budget in CI.
+fn run_benchmarks(cmdline: &str) {
+    if cmdline::has_word(cmdline, "count=instructions") {
+        // Checks the counting itself: a loop of exactly 2000 instructions.
+        let (start, end) = arch::counted_loop(1000);
+        println!("bench: counted_loop_2000 {} instructions", end - start);
+        wasm::run_benchmarks(wasm::Measure::Instructions);
+    } else {
+        // Checks the harness itself: the cost of 1000 turns of an empty loop.
+        let mut best = u64::MAX;
+        for _ in 0..20 {
+            let start = arch::timestamp();
+            for i in 0..1000u64 {
+                black_box(i);
+            }
+            best = best.min(arch::timestamp() - start);
         }
-        best = best.min(arch::timestamp() - start);
+        println!("bench: empty_loop_1000 {best} tsc_ticks");
+        report_boot_time();
+        wasm::run_benchmarks(wasm::Measure::Time);
     }
-    println!("bench: empty_loop_1000 {best} tsc_ticks");
-    report_boot_time();
-    wasm::run_benchmarks();
     println!("bench: done");
 }
 

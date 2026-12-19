@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::process::{Command, ExitCode};
+use std::time::Duration;
 
 use xtask::build::Mode;
 use xtask::qemu::{self, Outcome};
@@ -79,27 +80,37 @@ fn cmd_bench() -> Result<()> {
     let budgets_path = workspace_root().join("bench").join("budgets.toml");
     let budgets = bench::parse_budgets(&fs::read_to_string(&budgets_path)?)?;
 
+    // Timings, with hardware virtualisation.
     let image = build::image(Mode::Bench)?;
-    let run = qemu::run(&image, &qemu::Options::default())?;
-    expect_pass(&run)?;
-    let (results, done) = bench::parse_results(&run.serial)?;
-    if !done {
-        return Err("the core did not report that its benchmarks finished".into());
-    }
+    let mut results = run_benchmarks(&image, qemu::Cpu::Hardware)?;
+
+    // Instruction counts, with QEMU's emulator in counting mode.
+    let image = build::image_with_cmdline("bench-count", "mode=bench count=instructions")?;
+    results.extend(run_benchmarks(&image, qemu::Cpu::CountInstructions)?);
 
     let rows = bench::compare(&results, &budgets);
     let table = bench::render(&rows);
-    let kvm = if qemu::kvm_available() {
-        "KVM"
-    } else {
-        "software emulation"
-    };
-    println!("benchmarks (QEMU with {kvm}):\n\n{table}");
+    println!("benchmarks (timings: QEMU with KVM; instruction counts: QEMU emulator):\n\n{table}");
     fs::write(output_dir().join("bench-latest.txt"), &table)?;
     if rows.iter().any(bench::Row::fails) {
         return Err("benchmarks failed".into());
     }
     Ok(())
+}
+
+fn run_benchmarks(image: &std::path::Path, cpu: qemu::Cpu) -> Result<Vec<bench::Measurement>> {
+    let options = qemu::Options {
+        cpu,
+        timeout: Duration::from_secs(180),
+        ..Default::default()
+    };
+    let run = qemu::run(image, &options)?;
+    expect_pass(&run)?;
+    let (results, done) = bench::parse_results(&run.serial)?;
+    if !done {
+        return Err("the core did not report that its benchmarks finished".into());
+    }
+    Ok(results)
 }
 
 fn cmd_loc() -> Result<()> {

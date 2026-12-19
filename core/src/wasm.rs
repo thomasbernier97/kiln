@@ -247,14 +247,27 @@ pub fn run_first_program() {
     }
 }
 
+/// What the benchmarks report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measure {
+    /// Time, from the calibrated clock.
+    Time,
+    /// Instructions executed. Only meaningful under QEMU's
+    /// instruction-counting mode, where one tick is one instruction.
+    Instructions,
+}
+
 /// Measures the cost of a call from a program into the core.
 ///
 /// The program's `call_nop(n)` runs a loop that calls an empty core
 /// function `n` times; `spin(n)` is the same loop without the call. The
 /// difference, divided by `n`, is the cost of one call there and back.
-pub fn run_benchmarks() {
-    const CALLS: u32 = 1_000_000;
-    const ROUNDS: usize = 9;
+pub fn run_benchmarks(measure: Measure) {
+    let (calls, rounds): (u32, usize) = match measure {
+        Measure::Time => (1_000_000, 9),
+        // Counting is exact, so one short round is enough.
+        Measure::Instructions => (1_000, 1),
+    };
 
     let mut instance = load_boot_program("first")
         .and_then(|program| program.start(ConsoleHost))
@@ -265,28 +278,35 @@ pub fn run_benchmarks() {
     // The shortest of several rounds is the one least disturbed by
     // anything else the machine was doing.
     let mut shortest = |function: &kiln_rt::runtime::Function<u32, ()>| {
-        (0..ROUNDS)
+        (0..rounds)
             .map(|_| {
                 let start = arch::timestamp();
-                function.call(&mut instance, CALLS).expect("benchmark call");
+                function.call(&mut instance, calls).expect("benchmark call");
                 arch::timestamp() - start
             })
             .min()
             .unwrap_or(0)
     };
+    // One untimed call of each first, so that anything done only on first
+    // use is not measured.
+    shortest(&call_nop);
+    shortest(&spin);
     let with_calls = shortest(&call_nop);
     let without_calls = shortest(&spin);
     let ticks = with_calls.saturating_sub(without_calls);
+    let per_1000 = ticks * 1000 / u64::from(calls);
 
-    // Reported per 1000 calls, in whole units. Under QEMU's instruction
-    // counting mode one tick is one instruction (see `cargo xtask bench`).
-    println!(
-        "bench: import_call_x1000 {} tsc_ticks",
-        ticks * 1000 / u64::from(CALLS)
-    );
-    let picoseconds = crate::clock::rate().ticks_to_ns(ticks * 1000) / u64::from(CALLS);
-    println!("bench: import_call {picoseconds} ps");
-    println!("bench: done");
+    match measure {
+        Measure::Time => {
+            println!("bench: import_call_x1000 {per_1000} tsc_ticks");
+            let picoseconds = crate::clock::rate().ticks_to_ns(ticks * 1000) / u64::from(calls);
+            println!("bench: import_call {picoseconds} ps");
+        }
+        Measure::Instructions => {
+            println!("bench: import_call_instructions_x1000 {per_1000} instructions");
+            println!("bench: spin_loop_instructions_x1000 {without_calls} instructions");
+        }
+    }
 }
 
 #[cfg(target_os = "none")]

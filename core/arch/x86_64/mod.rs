@@ -76,6 +76,19 @@ mod hardware {
         (u64::from(high) << 32) | u64::from(low)
     }
 
+    /// Runs a loop of exactly `2 * turns` instructions (`turns` must not be
+    /// zero) and returns the time-stamp counter readings before and after.
+    /// Used to check that instruction counting counts instructions.
+    pub fn counted_loop(turns: u64) -> (u64, u64) {
+        let start = timestamp();
+        // SAFETY: a two-instruction loop that only decrements the register
+        // it is given until it reaches zero.
+        unsafe {
+            asm!("2:", "dec {n}", "jnz 2b", n = inout(reg) turns => _, options(nomem, nostack));
+        }
+        (start, timestamp())
+    }
+
     /// Sets up the boot CPU: its own segment and interrupt tables, a handler
     /// for every exception, and floating point.
     ///

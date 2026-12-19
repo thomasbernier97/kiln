@@ -66,7 +66,21 @@ fn arrival_time(arrivals: &[(usize, Duration)], end: usize) -> Option<Duration> 
         .map(|(_, when)| *when)
 }
 
+/// How QEMU runs the virtual CPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Cpu {
+    /// Hardware virtualisation (KVM): fast, real timings.
+    #[default]
+    Hardware,
+    /// QEMU's own emulator in instruction-counting mode. Slow, but exactly
+    /// repeatable: the virtual CPU's time-stamp counter advances by one for
+    /// every instruction executed, so a difference between two readings is
+    /// an instruction count. Used to gate benchmarks in CI.
+    CountInstructions,
+}
+
 pub struct Options {
+    pub cpu: Cpu,
     pub timeout: Duration,
     /// Copy serial output to this process's standard output as it arrives.
     pub echo: bool,
@@ -75,6 +89,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            cpu: Cpu::Hardware,
             timeout: Duration::from_secs(60),
             echo: false,
         }
@@ -139,7 +154,11 @@ pub fn kvm_available() -> bool {
         .is_ok()
 }
 
-fn accelerator_args() -> Result<Vec<&'static str>> {
+fn accelerator_args(cpu: Cpu) -> Result<Vec<&'static str>> {
+    if cpu == Cpu::CountInstructions {
+        // `shift=0` means one unit of virtual time per instruction.
+        return Ok(vec!["-accel", "tcg", "-cpu", "max", "-icount", "shift=0"]);
+    }
     if kvm_available() {
         Ok(vec!["-accel", "kvm", "-cpu", "host"])
     } else if std::env::var_os("KILN_ALLOW_TCG").is_some() {
@@ -170,7 +189,7 @@ pub fn run(image: &Path, options: &Options) -> Result<Run> {
     let mut command = Command::new("qemu-system-x86_64");
     command
         .args(["-machine", "q35", "-m", "256M", "-smp", "1"])
-        .args(accelerator_args()?)
+        .args(accelerator_args(options.cpu)?)
         .arg("-drive")
         .arg(format!(
             "if=pflash,format=raw,readonly=on,file={}",
