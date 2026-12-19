@@ -1,0 +1,7 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+# The core is linked at a fixed address in the top 2 GiB of the address space
+# (see core/linker.ld), so it is built as non-relocatable code.
+[target.x86_64-unknown-none]
+rustflags = ["-C", "relocation-model=static"]

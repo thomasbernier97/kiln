@@ -1,0 +1,16 @@
+[package]
+name = "kiln-core"
+description = "Kiln's trusted core: memory, scheduler, loader, interrupts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "kiln"
+path = "src/main.rs"
+test = false
+bench = false

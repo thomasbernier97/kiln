@@ -1,0 +1,6 @@
+# The one Rust version Kiln is built with. Changing it is its own commit.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-unknown-none"]

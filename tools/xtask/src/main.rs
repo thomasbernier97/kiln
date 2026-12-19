@@ -1,0 +1,128 @@
+//! `cargo xtask <command>`: see `USAGE`.
+
+use std::fs;
+use std::process::{Command, ExitCode};
+
+use xtask::build::Mode;
+use xtask::qemu::{self, Outcome};
+use xtask::{Result, bench, build, cargo, loc, output_dir, workspace_root};
+
+const USAGE: &str = "\
+usage: cargo xtask <command>
+
+  build   build the core and the disk image
+  run     build, then boot the image in QEMU and show its serial output
+  test    run every test: on this machine, then inside QEMU
+  bench   boot the benchmarks in QEMU and compare with bench/budgets.toml
+  loc     count trusted-core lines and check the 25,000 line budget
+";
+
+fn main() -> ExitCode {
+    let command = std::env::args().nth(1).unwrap_or_default();
+    let result = match command.as_str() {
+        "build" => cmd_build(),
+        "run" => cmd_run(),
+        "test" => cmd_test(),
+        "bench" => cmd_bench(),
+        "loc" => cmd_loc(),
+        _ => {
+            eprint!("{USAGE}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("xtask: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_build() -> Result<()> {
+    let image = build::image(Mode::Run)?;
+    println!("disk image: {}", image.display());
+    Ok(())
+}
+
+fn cmd_run() -> Result<()> {
+    let image = build::image(Mode::Run)?;
+    let run = qemu::run(
+        &image,
+        &qemu::Options {
+            echo: true,
+            ..Default::default()
+        },
+    )?;
+    expect_pass(&run)?;
+    println!(
+        "xtask: the core exited cleanly after {:.1} s",
+        run.elapsed.as_secs_f64()
+    );
+    Ok(())
+}
+
+fn cmd_test() -> Result<()> {
+    // Tests that run on this machine, and the tests in `tests/` that boot
+    // Kiln in QEMU.
+    let status = Command::new(cargo())
+        .current_dir(workspace_root())
+        .args(["test", "--workspace"])
+        .status()?;
+    if !status.success() {
+        return Err("tests failed".into());
+    }
+    cmd_loc()
+}
+
+fn cmd_bench() -> Result<()> {
+    let budgets_path = workspace_root().join("bench").join("budgets.toml");
+    let budgets = bench::parse_budgets(&fs::read_to_string(&budgets_path)?)?;
+
+    let image = build::image(Mode::Bench)?;
+    let run = qemu::run(&image, &qemu::Options::default())?;
+    expect_pass(&run)?;
+    let (results, done) = bench::parse_results(&run.serial)?;
+    if !done {
+        return Err("the core did not report that its benchmarks finished".into());
+    }
+
+    let rows = bench::compare(&results, &budgets);
+    let table = bench::render(&rows);
+    let kvm = if qemu::kvm_available() {
+        "KVM"
+    } else {
+        "software emulation"
+    };
+    println!("benchmarks (QEMU with {kvm}):\n\n{table}");
+    fs::write(output_dir().join("bench-latest.txt"), &table)?;
+    if rows.iter().any(bench::Row::fails) {
+        return Err("benchmarks failed".into());
+    }
+    Ok(())
+}
+
+fn cmd_loc() -> Result<()> {
+    let count = loc::count()?;
+    for (dir, lines) in &count.per_dir {
+        println!("{:<8} {lines:>6} lines", format!("{dir}/"));
+    }
+    println!("trusted core: {} of {} lines", count.total, loc::BUDGET);
+    if !loc::within_budget(count.total) {
+        return Err("the trusted core is over its line budget".into());
+    }
+    Ok(())
+}
+
+fn expect_pass(run: &qemu::Run) -> Result<()> {
+    match run.outcome {
+        Outcome::Pass => Ok(()),
+        Outcome::Fail => Err("the core reported failure".into()),
+        Outcome::Timeout => Err("QEMU was still running at the time limit".into()),
+        Outcome::Unexpected(code) => Err(format!(
+            "QEMU ended unexpectedly (exit code {code:?}); serial output:\n{}",
+            run.serial
+        )
+        .into()),
+    }
+}

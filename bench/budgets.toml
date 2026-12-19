@@ -1,0 +1,12 @@
+# Benchmark budgets, checked by `cargo xtask bench`.
+#
+# Every benchmark the core reports needs an entry here, and every entry needs
+# a result. `gate = true` makes going over `max` fail the run; `gate = false`
+# only reports it. Timings taken inside a virtual machine are noise on shared
+# machines, so they are not gated.
+
+# Checks the harness itself: 1000 turns of an empty loop.
+[empty_loop_1000]
+max = 20_000
+unit = "tsc_ticks"
+gate = false

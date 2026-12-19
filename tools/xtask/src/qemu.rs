@@ -1,0 +1,273 @@
+//! Boots a disk image in QEMU and reports how the run ended.
+//!
+//! The core ends a run by writing to QEMU's `isa-debug-exit` device, which
+//! makes QEMU exit with `(value << 1) | 1`. The core writes 0x10 for pass and
+//! 0x11 for fail, so QEMU exits with 33 or 35.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::{Result, output_dir};
+
+const EXIT_PASS: i32 = 33;
+const EXIT_FAIL: i32 = 35;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The core reported success.
+    Pass,
+    /// The core reported failure.
+    Fail,
+    /// QEMU was still running when the time limit passed.
+    Timeout,
+    /// QEMU ended some other way, for example the machine reset.
+    Unexpected(Option<i32>),
+}
+
+impl Outcome {
+    pub fn from_exit_code(code: Option<i32>) -> Self {
+        match code {
+            Some(EXIT_PASS) => Outcome::Pass,
+            Some(EXIT_FAIL) => Outcome::Fail,
+            other => Outcome::Unexpected(other),
+        }
+    }
+}
+
+pub struct Run {
+    pub outcome: Outcome,
+    /// Everything the machine wrote to its serial port.
+    pub serial: String,
+    pub elapsed: Duration,
+}
+
+pub struct Options {
+    pub timeout: Duration,
+    /// Copy serial output to this process's standard output as it arrives.
+    pub echo: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(60),
+            echo: false,
+        }
+    }
+}
+
+/// UEFI firmware: a read-only code file and a template for its settings.
+struct Firmware {
+    code: PathBuf,
+    vars: PathBuf,
+}
+
+const FIRMWARE_PLACES: &[(&str, &str)] = &[
+    // Arch Linux (edk2-ovmf)
+    (
+        "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
+        "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
+    ),
+    // Debian and Ubuntu (ovmf)
+    (
+        "/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "/usr/share/OVMF/OVMF_VARS_4M.fd",
+    ),
+    // Fedora (edk2-ovmf)
+    (
+        "/usr/share/edk2/ovmf/OVMF_CODE.fd",
+        "/usr/share/edk2/ovmf/OVMF_VARS.fd",
+    ),
+];
+
+fn find_firmware() -> Result<Firmware> {
+    if let (Ok(code), Ok(vars)) = (
+        std::env::var("KILN_OVMF_CODE"),
+        std::env::var("KILN_OVMF_VARS"),
+    ) {
+        return Ok(Firmware {
+            code: code.into(),
+            vars: vars.into(),
+        });
+    }
+    for (code, vars) in FIRMWARE_PLACES {
+        if Path::new(code).is_file() && Path::new(vars).is_file() {
+            return Ok(Firmware {
+                code: code.into(),
+                vars: vars.into(),
+            });
+        }
+    }
+    Err(
+        "UEFI firmware (OVMF) not found. Install it (Arch: edk2-ovmf, Ubuntu: ovmf) \
+         or set KILN_OVMF_CODE and KILN_OVMF_VARS."
+            .into(),
+    )
+}
+
+/// True if this user can use KVM.
+pub fn kvm_available() -> bool {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/kvm")
+        .is_ok()
+}
+
+fn accelerator_args() -> Result<Vec<&'static str>> {
+    if kvm_available() {
+        Ok(vec!["-accel", "kvm", "-cpu", "host"])
+    } else if std::env::var_os("KILN_ALLOW_TCG").is_some() {
+        eprintln!("xtask: WARNING: KVM is not available; using slow software emulation");
+        Ok(vec!["-accel", "tcg", "-cpu", "max"])
+    } else {
+        Err(
+            "KVM is not available (cannot open /dev/kvm). Kiln is meant to run with KVM. \
+             Set KILN_ALLOW_TCG=1 to use slow software emulation instead."
+                .into(),
+        )
+    }
+}
+
+static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Boots `image` and waits for the machine to stop or the time limit to pass.
+pub fn run(image: &Path, options: &Options) -> Result<Run> {
+    let firmware = find_firmware()?;
+
+    // The firmware writes to its settings file, so each run gets a fresh copy.
+    let run_dir = output_dir().join("run");
+    fs::create_dir_all(&run_dir)?;
+    let id = RUN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let vars = run_dir.join(format!("ovmf-vars-{}-{id}.fd", std::process::id()));
+    fs::copy(&firmware.vars, &vars)?;
+
+    let mut command = Command::new("qemu-system-x86_64");
+    command
+        .args(["-machine", "q35", "-m", "256M", "-smp", "1"])
+        .args(accelerator_args()?)
+        .arg("-drive")
+        .arg(format!(
+            "if=pflash,format=raw,readonly=on,file={}",
+            firmware.code.display()
+        ))
+        .arg("-drive")
+        .arg(format!("if=pflash,format=raw,file={}", vars.display()))
+        .arg("-drive")
+        .arg(format!(
+            "if=virtio,format=raw,readonly=on,file={}",
+            image.display()
+        ))
+        .args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"])
+        .args(["-serial", "stdio", "-display", "none", "-monitor", "none"])
+        .args(["-nic", "none", "-no-reboot"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+
+    let started = Instant::now();
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("could not start qemu-system-x86_64: {e}. Is QEMU installed?"))?;
+
+    let mut stdout = child.stdout.take().expect("stdout was piped");
+    let echo = options.echo;
+    let reader = std::thread::spawn(move || {
+        let mut serial = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = stdout.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            serial.extend_from_slice(&chunk[..n]);
+            if echo {
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(&chunk[..n]);
+                let _ = out.flush();
+            }
+        }
+        serial
+    });
+
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if started.elapsed() >= options.timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let elapsed = started.elapsed();
+    let serial = reader.join().unwrap_or_default();
+    let _ = fs::remove_file(&vars);
+
+    let outcome = match status {
+        None => Outcome::Timeout,
+        Some(status) => Outcome::from_exit_code(status.code()),
+    };
+    Ok(Run {
+        outcome,
+        serial: clean(&serial),
+        elapsed,
+    })
+}
+
+/// Serial output as text, without the terminal control sequences the
+/// firmware emits and with plain line endings.
+fn clean(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' if chars.peek() == Some(&'[') => {
+                chars.next();
+                // Parameters, then one final letter.
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            '\u{1b}' | '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_codes_map_to_outcomes() {
+        assert_eq!(Outcome::from_exit_code(Some(33)), Outcome::Pass);
+        assert_eq!(Outcome::from_exit_code(Some(35)), Outcome::Fail);
+        assert_eq!(
+            Outcome::from_exit_code(Some(0)),
+            Outcome::Unexpected(Some(0))
+        );
+        assert_eq!(
+            Outcome::from_exit_code(Some(1)),
+            Outcome::Unexpected(Some(1))
+        );
+        assert_eq!(Outcome::from_exit_code(None), Outcome::Unexpected(None));
+    }
+
+    #[test]
+    fn clean_strips_control_sequences_and_carriage_returns() {
+        assert_eq!(
+            clean(b"\x1b[2J\x1b[01;01Hkiln: hi\r\nnext\r\n"),
+            "kiln: hi\nnext\n"
+        );
+        assert_eq!(clean(b"plain"), "plain");
+    }
+}
