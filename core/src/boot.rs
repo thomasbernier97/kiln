@@ -104,6 +104,18 @@ pub fn entry() -> ! {
     // still on the boot loader's page tables, with its own answers.
     unsafe { mem::init_core_space(memory_map, image) };
 
+    // Leave the boot loader's stack for the core's own, which has a guard
+    // zone below it so that an overflow is caught.
+    // SAFETY: called once, right after the core's address space is set up;
+    // the new stack is freshly mapped and used by nothing else.
+    unsafe {
+        let stack_top = mem::create_core_stack();
+        arch::run_on_stack(stack_top, on_core_stack)
+    }
+}
+
+/// The rest of start-up, running on the core's own stack.
+extern "C" fn on_core_stack() -> ! {
     clock::init();
 
     let cmdline = CMDLINE.response().map_or("", |r| r.as_str());
@@ -139,6 +151,12 @@ fn deliberate_failures(cmdline: &str) {
         println!("kiln: the write did not fault");
         arch::exit_emulator(ExitStatus::Fail);
     }
+    if cmdline::has_word(cmdline, "selftest=stackoverflow") {
+        println!("kiln: recursing without end, as requested by selftest=stackoverflow");
+        let depth = endless_recursion(0);
+        println!("kiln: the recursion ended at depth {depth}");
+        arch::exit_emulator(ExitStatus::Fail);
+    }
     if cmdline::has_word(cmdline, "selftest=sleep") {
         // Lets the test suite compare the core's clock with the clock of
         // the machine running QEMU.
@@ -158,6 +176,16 @@ fn deliberate_failures(cmdline: &str) {
         println!("kiln: the write did not fault");
         arch::exit_emulator(ExitStatus::Fail);
     }
+}
+
+/// Calls itself for ever, using some stack each time, until the stack
+/// overflows.
+#[allow(unconditional_recursion)]
+#[inline(never)]
+fn endless_recursion(depth: u64) -> u64 {
+    let mut padding = [depth; 32];
+    black_box(&mut padding);
+    endless_recursion(depth + 1) + padding[0]
 }
 
 /// Benchmarks print one line each: `bench: <name> <value> <unit>`.

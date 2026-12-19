@@ -253,6 +253,15 @@ struct CrashReport<'a> {
     tables: u64,
 }
 
+impl CrashReport<'_> {
+    /// True if the faulting access or the stack pointer is in the guard
+    /// zone below the core's stack.
+    fn stack_overflowed(&self) -> bool {
+        crate::mem::in_core_stack_guard(self.fault_address)
+            || crate::mem::in_core_stack_guard(self.frame.rsp)
+    }
+}
+
 impl fmt::Display for CrashReport<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let r = self.frame;
@@ -272,6 +281,11 @@ impl fmt::Display for CrashReport<'_> {
                 f,
                 "  what:  the CPU refused an instruction; often a wild pointer \
                  (an address that is not valid on this CPU)"
+            )?,
+            8 if self.stack_overflowed() => writeln!(
+                f,
+                "  what:  the core's stack overflowed (it ran into the guard zone below the \
+                 stack; usually runaway recursion)"
             )?,
             8 => writeln!(
                 f,

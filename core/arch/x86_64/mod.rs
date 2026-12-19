@@ -103,6 +103,37 @@ mod hardware {
         unsafe { cpu::write_cr3(space.root()) };
     }
 
+    /// Moves this CPU onto a new stack and calls `entry` there. The old
+    /// stack is abandoned.
+    ///
+    /// # Safety
+    /// `stack_top` must be the 16-byte-aligned upper end of mapped, writable
+    /// memory that nothing else uses and that is large enough for `entry`.
+    pub unsafe fn run_on_stack(stack_top: u64, entry: extern "C" fn() -> !) -> ! {
+        // SAFETY: the caller provides a valid stack. `call` pushes a return
+        // address (never used, since `entry` does not return), leaving the
+        // stack aligned as a called function expects.
+        unsafe {
+            asm!(
+                "mov rsp, {top}",
+                "xor ebp, ebp",
+                "call {entry}",
+                "ud2",
+                top = in(reg) stack_top,
+                entry = in(reg) entry,
+                options(noreturn),
+            )
+        }
+    }
+
+    /// The current stack pointer.
+    pub fn stack_pointer() -> u64 {
+        let value: u64;
+        // SAFETY: copies a register; no side effects.
+        unsafe { asm!("mov {}, rsp", out(reg) value, options(nomem, nostack, preserves_flags)) };
+        value
+    }
+
     /// The top-level page table this CPU is using now.
     pub fn active_root() -> u64 {
         cpu::read_cr3() & 0x000f_ffff_ffff_f000

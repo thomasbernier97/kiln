@@ -44,6 +44,49 @@ static CORE_SPACE: SpinLock<Option<AddressSpace>> = SpinLock::new(None);
 /// running. It is far above the direct map and far below the core image.
 pub const DYNAMIC_BASE: u64 = 0xffff_c000_0000_0000;
 
+/// The core's own stack lives here: first a guard zone that is never
+/// mapped, then the stack itself. The stack grows downwards, so running off
+/// its end lands in the guard zone and faults instead of silently
+/// overwriting other memory.
+const CORE_STACK_REGION: u64 = 0xffff_d000_0000_0000;
+const CORE_STACK_GUARD_SIZE: u64 = 1024 * 1024;
+const CORE_STACK_ORDER: usize = 8; // 2^8 frames = 1 MiB
+pub const CORE_STACK_SIZE: u64 = FRAME_SIZE << CORE_STACK_ORDER;
+
+/// The lowest address of the core's stack; the guard zone is just below.
+pub const CORE_STACK_BOTTOM: u64 = CORE_STACK_REGION + CORE_STACK_GUARD_SIZE;
+/// One past the highest address of the core's stack.
+pub const CORE_STACK_TOP: u64 = CORE_STACK_BOTTOM + CORE_STACK_SIZE;
+
+/// True if `address` is in the guard zone below the core's stack, which
+/// means the stack overflowed.
+pub fn in_core_stack_guard(address: u64) -> bool {
+    (CORE_STACK_REGION..CORE_STACK_BOTTOM).contains(&address)
+}
+
+/// Creates the core's stack and returns its top, ready to switch to.
+///
+/// # Safety
+/// Must be called once, after [`init_core_space`].
+pub unsafe fn create_core_stack() -> u64 {
+    let phys = alloc_frames(CORE_STACK_ORDER).expect("no memory for the core's stack");
+    // SAFETY: the frames were just allocated and the address range is
+    // reserved for this stack, so the mapping aliases nothing in use.
+    unsafe {
+        with_core_space(|space, mem| {
+            space.map(
+                mem,
+                CORE_STACK_BOTTOM,
+                phys,
+                CORE_STACK_SIZE,
+                Access::READ_WRITE,
+            )
+        })
+        .expect("mapping the core's stack");
+    }
+    CORE_STACK_TOP
+}
+
 unsafe extern "C" {
     static __kiln_text_start: u8;
     static __kiln_text_end: u8;
@@ -148,6 +191,21 @@ mod tests {
         fn the_core_runs_on_its_own_page_tables() {
             let root = with_core_space(|space, _| space.root());
             assert_eq!(arch::active_root(), root);
+        }
+    }
+
+    crate::core_test! {
+        fn the_core_runs_on_its_own_guarded_stack() {
+            let sp = arch::stack_pointer();
+            assert!((CORE_STACK_BOTTOM..CORE_STACK_TOP).contains(&sp), "stack pointer {sp:#x}");
+            let lookup = |address| with_core_space(|space, mem| space.translate(mem, address));
+            assert_eq!(lookup(CORE_STACK_BOTTOM).map(|t| t.access), Some(Access::READ_WRITE));
+            assert_eq!(lookup(CORE_STACK_TOP - 8).map(|t| t.access), Some(Access::READ_WRITE));
+            // Nothing is mapped just below the stack, or anywhere in the guard.
+            assert!(lookup(CORE_STACK_BOTTOM - 8).is_none());
+            assert!(lookup(CORE_STACK_REGION).is_none());
+            assert!(in_core_stack_guard(CORE_STACK_BOTTOM - 1));
+            assert!(!in_core_stack_guard(CORE_STACK_BOTTOM));
         }
     }
 

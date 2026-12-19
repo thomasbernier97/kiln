@@ -75,7 +75,7 @@ fn in_core_tests_pass() {
         "summary should match the {ok} tests seen"
     );
     // Tests are gathered by the linker; this catches them silently going missing.
-    assert!(ok >= 19, "expected at least 19 in-core tests, saw {ok}");
+    assert!(ok >= 20, "expected at least 20 in-core tests, saw {ok}");
 }
 
 /// Milestone 1: a deliberate bad memory access prints a diagnosis instead of
@@ -198,4 +198,28 @@ fn the_calibrated_clock_keeps_real_time() {
         waited < 1.30,
         "the core's clock runs slow: 1 s took {waited:.3} s"
     );
+}
+
+/// The core's stack has a guard zone: runaway recursion is caught as a
+/// double fault, handled on its emergency stack, and explained.
+#[test]
+fn a_stack_overflow_in_the_core_prints_a_diagnosis() {
+    let image =
+        build::image_with_cmdline("selftest-stackoverflow", "mode=run selftest=stackoverflow")
+            .expect("building the disk image");
+    let run = qemu::run(&image, &qemu::Options::default()).expect("starting QEMU");
+
+    println!(
+        "--- serial output ({:.1} s) ---\n{}---",
+        run.elapsed.as_secs_f64(),
+        run.serial
+    );
+    assert_eq!(run.outcome, Outcome::Fail);
+    assert!(
+        run.serial
+            .contains("kiln: CRASH: double fault (exception 8)")
+    );
+    assert!(run.serial.contains("the core's stack overflowed"));
+    assert!(run.serial.contains("inside the core's code"));
+    assert!(!run.serial.contains("the recursion ended"));
 }
