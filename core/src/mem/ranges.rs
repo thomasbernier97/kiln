@@ -73,6 +73,12 @@ impl RangeAllocator {
         }
     }
 
+    /// The start of the last free range: with first-fit allocation, how far
+    /// into the region addresses have ever been needed at once.
+    pub fn last_free_start(&self) -> u64 {
+        self.free.last().map_or(0, |(start, _)| *start)
+    }
+
     /// The number of separate free ranges. Used by tests.
     pub fn free_range_count(&self) -> usize {
         self.free.len()

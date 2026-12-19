@@ -14,7 +14,7 @@ mod space;
 #[cfg(target_os = "none")]
 pub mod stacks;
 #[cfg(target_os = "none")]
-pub use core_heap::heap_stats;
+pub use core_heap::{heap_shape, heap_stats, spare_block_bytes};
 #[cfg(target_os = "none")]
 pub use physical::*;
 #[cfg(target_os = "none")]

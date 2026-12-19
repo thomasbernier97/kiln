@@ -5,9 +5,17 @@
 //! Taking or returning a block is a few instructions and needs no lock,
 //! because only the owning core touches its pools.
 //!
-//! A pool that runs dry is refilled with a chunk of memory from the shared
-//! heap. A block freed on a different core from the one that allocated it
-//! simply joins that core's pool.
+//! A block freed on a different core from the one that allocated it simply
+//! joins that core's pool. A pool that collects more blocks than it needs
+//! hands a batch of them to the [`Shared`] lists, which all cores use; a
+//! pool that runs dry takes a batch from there, and only if there is none
+//! is it given a fresh chunk of memory from the shared heap.
+//!
+//! Blocks never go back to the shared heap one by one. An earlier version
+//! did that, and it shredded the heap: each returned block was a small hole
+//! in a 64 KiB chunk whose other blocks were still in use, so the holes
+//! could not merge, new chunks could not use them, and the heap kept
+//! growing while most of it was free (decision 0009).
 
 use core::alloc::Layout;
 use core::ptr;
@@ -24,16 +32,86 @@ pub fn class_for(layout: Layout) -> Option<usize> {
     CLASS_SIZES.iter().position(|size| *size >= needed)
 }
 
+/// The header of a free block. The smallest block (16 bytes) holds it.
 struct FreeBlock {
     next: *mut FreeBlock,
+    /// Only meaningful in the first block of a batch on a [`Shared`] list:
+    /// the first block of the next batch.
+    next_batch: *mut FreeBlock,
 }
 
-/// The most free blocks a pool keeps: two refills' worth. Beyond that,
-/// blocks go back to the shared heap. Without a limit, a core that mostly
+const _: () = assert!(size_of::<FreeBlock>() <= CLASS_SIZES[0]);
+
+/// The most free blocks a pool keeps: two refills' worth. Beyond that, a
+/// batch goes to the shared lists. Without a limit, a core that mostly
 /// frees blocks allocated on other cores would collect memory for ever
 /// while those cores kept taking more.
 pub const fn limit(class: usize) -> usize {
     2 * REFILL_BYTES / CLASS_SIZES[class]
+}
+
+/// How many blocks move between a pool and the shared lists at a time:
+/// half the pool's limit, which is one refill's worth.
+pub const fn batch_size(class: usize) -> usize {
+    limit(class) / 2
+}
+
+/// A chain of exactly [`batch_size`] free blocks of one class.
+pub struct Batch {
+    head: *mut FreeBlock,
+}
+
+/// Batches of free blocks that any core may take: one list per class.
+/// The caller provides the locking.
+pub struct Shared {
+    batches: [*mut FreeBlock; CLASS_SIZES.len()],
+    count: [usize; CLASS_SIZES.len()],
+}
+
+// SAFETY: the lists own the blocks their pointers refer to; nothing else
+// holds them, so the lists can be used from any CPU core (one at a time).
+unsafe impl Send for Shared {}
+
+impl Shared {
+    pub const fn new() -> Self {
+        Self { batches: [ptr::null_mut(); CLASS_SIZES.len()], count: [0; CLASS_SIZES.len()] }
+    }
+
+    /// Adds a batch to the list for `class`.
+    pub fn put(&mut self, class: usize, batch: Batch) {
+        // SAFETY: a batch's head is a free block the batch owns.
+        unsafe { (*batch.head).next_batch = self.batches[class] };
+        self.batches[class] = batch.head;
+        self.count[class] += 1;
+    }
+
+    /// Takes a batch from the list for `class`, if there is one.
+    pub fn take(&mut self, class: usize) -> Option<Batch> {
+        let head = self.batches[class];
+        if head.is_null() {
+            return None;
+        }
+        // SAFETY: every pointer in the list is the head of a batch it owns.
+        self.batches[class] = unsafe { (*head).next_batch };
+        self.count[class] -= 1;
+        Some(Batch { head })
+    }
+
+    /// The number of batches waiting for `class`.
+    pub fn batch_count(&self, class: usize) -> usize {
+        self.count[class]
+    }
+
+    /// The bytes held in all the lists.
+    pub fn bytes(&self) -> usize {
+        (0..CLASS_SIZES.len()).map(|c| self.count[c] * batch_size(c) * CLASS_SIZES[c]).sum()
+    }
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// One core's pools.
@@ -67,7 +145,7 @@ impl Pools {
     pub unsafe fn free(&mut self, class: usize, block: *mut u8) {
         let block = block.cast::<FreeBlock>();
         // SAFETY: the caller hands over a block big enough for a pointer.
-        unsafe { block.write(FreeBlock { next: self.free[class] }) };
+        unsafe { block.write(FreeBlock { next: self.free[class], next_batch: ptr::null_mut() }) };
         self.free[class] = block;
         self.count[class] += 1;
     }
@@ -75,6 +153,33 @@ impl Pools {
     /// True if pool `class` holds more free blocks than its limit.
     pub fn over_limit(&self, class: usize) -> bool {
         self.count[class] > limit(class)
+    }
+
+    /// Removes one batch of blocks from pool `class`, which must hold at
+    /// least [`batch_size`] blocks.
+    pub fn take_batch(&mut self, class: usize) -> Batch {
+        let size = batch_size(class);
+        assert!(self.count[class] >= size);
+        let head = self.free[class];
+        let mut last = head;
+        // SAFETY: the pool holds at least `size` blocks, so the first
+        // `size` links of its list are valid free blocks.
+        unsafe {
+            for _ in 1..size {
+                last = (*last).next;
+            }
+            self.free[class] = (*last).next;
+            (*last).next = ptr::null_mut();
+        }
+        self.count[class] -= size;
+        Batch { head }
+    }
+
+    /// Gives a batch to pool `class`, which must be empty.
+    pub fn add_batch(&mut self, class: usize, batch: Batch) {
+        assert!(self.free[class].is_null());
+        self.free[class] = batch.head;
+        self.count[class] = batch_size(class);
     }
 
     /// Cuts `len` bytes at `chunk` into blocks for pool `class`.
@@ -171,6 +276,52 @@ mod tests {
             assert!(!pools.alloc(class).is_null());
         }
         assert_eq!(pools.free_count(class), 64);
+    }
+
+    #[test]
+    fn batches_move_between_pools_through_the_shared_lists() {
+        let class = 7; // 2048-byte blocks: a batch is 32
+        assert_eq!(batch_size(class), 32);
+        let mut memory: Vec<Page> = (0..48).map(|_| Page([0; 4096])).collect();
+        let base = memory.as_mut_ptr().cast::<u8>();
+        let (mut a, mut b) = (Pools::new(), Pools::new());
+        let mut shared = Shared::new();
+        assert!(shared.take(class).is_none());
+
+        // Pool `a` holds 96 blocks and hands over two batches.
+        unsafe { a.refill(class, base, 48 * 4096) };
+        assert!(a.over_limit(class));
+        shared.put(class, a.take_batch(class));
+        shared.put(class, a.take_batch(class));
+        assert_eq!((a.free_count(class), shared.batch_count(class)), (32, 2));
+        assert_eq!(shared.bytes(), 2 * 32 * 2048);
+        // Another class's list is separate.
+        assert!(shared.take(0).is_none());
+
+        // Pool `b` takes them one at a time, as it runs dry.
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            b.add_batch(class, shared.take(class).unwrap());
+            assert_eq!(b.free_count(class), 32);
+            for _ in 0..32 {
+                let block = b.alloc(class);
+                assert!(!block.is_null());
+                unsafe { block.write_bytes(0xee, 2048) };
+                seen.push(block.addr());
+            }
+            assert!(b.alloc(class).is_null());
+        }
+        assert!(shared.take(class).is_none());
+        while let block = a.alloc(class)
+            && !block.is_null()
+        {
+            seen.push(block.addr());
+        }
+        // Every one of the 96 blocks came out exactly once.
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 96);
+        assert!(seen.iter().all(|address| (address - base.addr()).is_multiple_of(2048)));
     }
 
     #[test]

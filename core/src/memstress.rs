@@ -185,6 +185,27 @@ pub fn run(seconds: u64) -> bool {
     PASSED.load(Ordering::Acquire)
 }
 
+/// One line saying where memory is, so that growth can be attributed: the
+/// shared heap (how big, how much of it free, in how many pieces), page
+/// tables, and the address ranges programs use.
+fn report_memory(second: u64) {
+    let frames = mem::frame_stats();
+    let heap = mem::heap_stats();
+    let (heap_blocks, heap_largest) = mem::heap_shape();
+    let (ranges, high_water) = wasm::range_stats();
+    println!(
+        "kiln: memstress: memory t={second} used_frames={} heap_total={} heap_free={} \
+         heap_blocks={heap_blocks} heap_largest={heap_largest} spare_blocks={} table_frames={} \
+         ranges={ranges} \
+         range_high_water={high_water}",
+        frames.managed_frames - frames.free_frames,
+        heap.total_bytes,
+        heap.free_bytes,
+        mem::spare_block_bytes(),
+        mem::table_frames(),
+    );
+}
+
 fn drive(seconds: u64) -> bool {
     let cores = percore::online_count();
     println!("kiln: memstress: starting, cores={cores} seconds={seconds}");
@@ -200,11 +221,16 @@ fn drive(seconds: u64) -> bool {
     let mut frames_after_warm_up = None;
     let end = started + seconds * 1_000_000_000;
     let mut next_report = started + 60_000_000_000;
+    let mut next_memory_report = started + 2_000_000_000;
     while clock::now_ns() < end && ERRORS.load(Ordering::Relaxed) == 0 {
         task::yield_now();
         let now = clock::now_ns();
         if frames_after_warm_up.is_none() && now >= started + 2_000_000_000 {
             frames_after_warm_up = Some(mem::frame_stats().free_frames);
+        }
+        if now >= next_memory_report {
+            report_memory((now - started) / 1_000_000_000);
+            next_memory_report += 10_000_000_000;
         }
         if now >= next_report {
             let programs: u64 = ENDED.iter().map(|p| p.load(Ordering::Relaxed)).sum();
@@ -243,13 +269,13 @@ fn drive(seconds: u64) -> bool {
         "kiln: memstress: done, cores={cores} seconds={elapsed} programs={total} errors={errors} \
          workers_stuck={still_running} unfinished={unfinished} frames_lost={frames_lost}"
     );
-    // Some growth after warm-up is expected: each core's pools fill up to
-    // their limits, a few megabytes in all, and then stop. A leak does not
-    // stop: before pools had limits this test ran out of memory in twelve
-    // seconds, losing over 30,000 frames.
+    // Memory in use must be level after warm-up. A little movement is
+    // normal (each core keeps a small stock of frames and blocks); a whole
+    // 2 MiB step of heap growth (512 frames) is not. Before decision 0009
+    // this test lost about 1,900 frames in two minutes to fragmentation.
     errors == 0
         && still_running == 0
         && unfinished == 0
         && cores_taking_part == cores
-        && frames_lost < 4096
+        && frames_lost < 256
 }

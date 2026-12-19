@@ -21,6 +21,7 @@ pub struct CoreTableMemory;
 unsafe impl TableMemory for CoreTableMemory {
     fn alloc_table(&mut self) -> Option<u64> {
         let phys = alloc_frames(0)?;
+        TABLE_FRAMES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         // SAFETY: the frame was just allocated, so nothing else uses it, and
         // it is 4096 bytes mapped through the direct map.
         unsafe { phys_to_virt(phys).write_bytes(0, FRAME_SIZE as usize) };
@@ -31,11 +32,19 @@ unsafe impl TableMemory for CoreTableMemory {
         // SAFETY: the page-table code frees a table only when nothing refers
         // to it any more.
         unsafe { free_frames(phys, 0) };
+        TABLE_FRAMES.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
     }
 
     fn table(&self, phys: u64) -> *mut Table {
         phys_to_virt(phys).cast()
     }
+}
+
+static TABLE_FRAMES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// How many frames are in use as page tables.
+pub fn table_frames() -> u64 {
+    TABLE_FRAMES.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 static CORE_SPACE: SpinLock<Option<AddressSpace>> = SpinLock::new(None);

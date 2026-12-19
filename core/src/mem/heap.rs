@@ -184,14 +184,23 @@ impl Heap {
 
     /// The number of free blocks. Used by tests to check merging.
     pub fn free_block_count(&self) -> usize {
-        let mut count = 0;
+        self.free_block_shape().0
+    }
+
+    /// The number of free blocks and the size of the largest. Many small
+    /// free blocks with a large total is what fragmentation looks like.
+    pub fn free_block_shape(&self) -> (usize, usize) {
+        let (mut count, mut largest) = (0, 0);
         let mut block = self.first;
         while !block.is_null() {
             count += 1;
             // SAFETY: list pointers are valid free blocks.
-            block = unsafe { (*block).next };
+            unsafe {
+                largest = largest.max((*block).size);
+                block = (*block).next;
+            }
         }
-        count
+        (count, largest)
     }
 }
 

@@ -27,6 +27,14 @@ const REGION_END: u64 = 0xffff_f000_0000_0000;
 
 static RANGES: SpinLock<Option<RangeAllocator>> = SpinLock::new(None);
 
+/// For diagnostics: how many separate free address ranges the program
+/// region has, and how many bytes from its start the last one begins.
+pub fn range_stats() -> (usize, u64) {
+    RANGES.lock().as_ref().map_or((0, 0), |r| {
+        (r.free_range_count(), r.last_free_start().saturating_sub(REGION_START))
+    })
+}
+
 /// The core's implementation of what the runtime needs.
 struct CorePlatform;
 

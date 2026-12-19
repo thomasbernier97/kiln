@@ -36,5 +36,5 @@ fn program_memory_survives_being_recycled_on_all_cores_at_once() {
     println!("{summary:?}");
     assert_eq!(summary.cores, 4);
     assert!(summary.programs > 1000, "only {} programs in 15 s", summary.programs);
-    assert!(summary.frames_lost < 4096, "{} frames lost", summary.frames_lost);
+    assert!(summary.frames_lost < 256, "{} frames lost", summary.frames_lost);
 }

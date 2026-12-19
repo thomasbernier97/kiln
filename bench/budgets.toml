@@ -172,11 +172,17 @@ max = 134_000
 unit = "instructions"
 gate = true
 
-# Posting one message. Measured: 37,070, that is 37 instructions. (33
-# before the hardening pass: the sender now also sets the receiver's
-# "messages waiting" flag, which is what lets a busy core check its inbox
-# at every scheduling point for the price of one memory read.)
+# Posting one message. Measured: 34,062, that is 34 instructions.
+#
+# History: 33 before the hardening pass; 37 after it (the sender now also
+# sets the receiver's "messages waiting" flag, which is what lets a busy
+# core check its inbox at every scheduling point for the price of one
+# memory read). Of those 37, about 3 were the benchmark copying its test
+# message on every turn, not the post. That copying came out as 3 or as 7
+# instructions depending on how the compiler arranged unrelated code, so
+# the benchmark now builds the message inside the loop and measures the
+# post alone.
 [message_post_instructions_x1000]
-max = 37_600
+max = 34_600
 unit = "instructions"
 gate = true

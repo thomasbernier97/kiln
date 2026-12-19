@@ -4,9 +4,10 @@
 //! pools, with no lock. Larger ones, and refills of the pools, come from
 //! one shared heap behind a lock. The shared heap starts empty and grows
 //! on demand by taking blocks of at least 2 MiB from the physical
-//! allocator. A pool that collects more free blocks than it needs gives
-//! half back to the shared heap. The shared heap does not yet hand memory
-//! back to the physical allocator.
+//! allocator. A pool that collects more free blocks than it needs hands a
+//! batch to lists all cores share, and a pool that runs dry looks there
+//! first. The shared heap does not yet hand memory back to the physical
+//! allocator.
 
 use core::alloc::{GlobalAlloc, Layout};
 
@@ -18,6 +19,9 @@ use crate::percore;
 use crate::sync::SpinLock;
 
 static HEAP: SpinLock<Heap> = SpinLock::new(Heap::new());
+/// Batches of pool blocks that any core may take. Never held together with
+/// the heap's lock.
+static SPARE_BLOCKS: SpinLock<pool::Shared> = SpinLock::new(pool::Shared::new());
 
 struct CoreAllocator;
 
@@ -70,7 +74,14 @@ unsafe impl GlobalAlloc for CoreAllocator {
         if !block.is_null() {
             return block;
         }
-        // The pool is empty: refill it from the shared heap.
+        // The pool is empty. Take a batch another core had too many of, if
+        // there is one.
+        let batch = SPARE_BLOCKS.lock().take(class);
+        if let Some(batch) = batch {
+            pools.add_batch(class, batch);
+            return pools.alloc(class);
+        }
+        // Otherwise cut a new chunk from the shared heap.
         let chunk =
             Layout::from_size_align(pool::REFILL_BYTES, FRAME_SIZE as usize).expect("valid");
         let memory = shared_alloc(chunk);
@@ -98,24 +109,26 @@ unsafe impl GlobalAlloc for CoreAllocator {
         unsafe { pools.free(class, pointer) };
         if pools.over_limit(class) {
             // This core frees more blocks of this size than it allocates
-            // (they come from other cores). Give half back to the shared
-            // heap so the memory can be used again elsewhere.
-            let size = pool::CLASS_SIZES[class];
-            let block_layout = Layout::from_size_align(size, 16).expect("valid");
-            let mut heap = HEAP.lock();
-            for _ in 0..pool::limit(class) / 2 {
-                let block = pools.alloc(class);
-                // SAFETY: the block came out of this core's pool, so it is
-                // unused memory of `size` bytes that originally came from
-                // the shared heap (as part of a refill chunk).
-                unsafe { heap.dealloc(block, block_layout) };
-            }
+            // (they come from other cores). Hand a batch to the shared
+            // lists so the memory can be used again elsewhere.
+            let batch = pools.take_batch(class);
+            SPARE_BLOCKS.lock().put(class, batch);
         }
     }
 }
 
+/// The bytes of pool blocks waiting in the shared lists.
+pub fn spare_block_bytes() -> usize {
+    SPARE_BLOCKS.lock().bytes()
+}
+
 pub fn heap_stats() -> HeapStats {
     HEAP.lock().stats()
+}
+
+/// The number of free blocks in the shared heap and the largest of them.
+pub fn heap_shape() -> (usize, usize) {
+    HEAP.lock().free_block_shape()
 }
 
 #[cfg(target_os = "none")]

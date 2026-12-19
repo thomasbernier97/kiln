@@ -179,7 +179,6 @@ fn message_post(measure: Measure, contended: bool) {
     };
     let me = percore::current().index;
     let to = if percore::online_count() > 1 { (me + 1) % percore::online_count() } else { me };
-    let message = Message { handler: count_message, a: 0, b: 0 };
 
     if to != me && contended {
         KEEP_DRAINING.store(true, Ordering::Relaxed);
@@ -194,6 +193,9 @@ fn message_post(measure: Measure, contended: bool) {
         let ticks = arch::without_interrupts(|| {
             let start = arch::timestamp();
             for _ in 0..BURST {
+                // Built here, from constants, so that the loop measures the
+                // post and not the copying of a message kept elsewhere.
+                let message = Message { handler: count_message, a: 0, b: 0 };
                 mail::post(to, message).expect("the queue has room for a burst");
             }
             arch::timestamp() - start
