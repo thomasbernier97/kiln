@@ -250,6 +250,9 @@ pub fn run(image: &Path, options: &Options) -> Result<Run> {
     let (raw, arrivals) = reader.join().unwrap_or_default();
     let _ = fs::remove_file(&vars);
 
+    if status.is_none() {
+        save_timeout_log(image, &raw, options.timeout);
+    }
     let outcome = match status {
         None => Outcome::Timeout,
         Some(status) => Outcome::from_exit_code(status.code()),
@@ -261,6 +264,30 @@ pub fn run(image: &Path, options: &Options) -> Result<Run> {
         raw,
         arrivals,
     })
+}
+
+/// Keeps what the machine printed before a timeout, so that a run that hung
+/// can be diagnosed afterwards. Logs go to `target/kiln/timeouts/`.
+fn save_timeout_log(image: &Path, raw: &[u8], timeout: Duration) {
+    let dir = output_dir().join("timeouts");
+    let name = image
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = dir.join(format!("{name}-{stamp}-{}.log", std::process::id()));
+    let saved = fs::create_dir_all(&dir).and_then(|()| fs::write(&path, clean(raw)));
+    match saved {
+        Ok(()) => eprintln!(
+            "xtask: QEMU was still running after {} s; serial output saved to {}",
+            timeout.as_secs(),
+            path.display()
+        ),
+        Err(error) => eprintln!("xtask: QEMU timed out, and saving its output failed: {error}"),
+    }
 }
 
 /// Serial output as text, without the terminal control sequences the

@@ -57,3 +57,11 @@ jobs:
 
       - name: Benchmarks
         run: cargo xtask bench
+
+      - name: Keep the output of any QEMU run that timed out
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: qemu-timeouts
+          path: target/kiln/timeouts/
+          if-no-files-found: ignore

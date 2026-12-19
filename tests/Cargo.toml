@@ -12,3 +12,7 @@ xtask = { path = "../tools/xtask" }
 [[test]]
 name = "boot"
 path = "boot.rs"
+
+[[test]]
+name = "counting"
+path = "counting.rs"
