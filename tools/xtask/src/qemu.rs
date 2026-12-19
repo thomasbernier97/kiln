@@ -147,9 +147,21 @@ fn accelerator_args(cpu: Cpu) -> Result<Vec<&'static str>> {
 
 static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Held while a virtual machine runs: within one process they take turns.
+///
+/// Several of Kiln's tests depend on the virtual machine getting the CPU
+/// time it asks for (timer ticks arriving on time, the clock calibration).
+/// Cargo runs the tests of one test program at the same time, and eleven
+/// four-core virtual machines at once on a four-CPU machine starve each
+/// other: on GitHub a core then saw 11 timer ticks in 20 ms instead of 20.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Boots `image` and waits for the machine to stop or the time limit to pass.
+/// Only one virtual machine runs at a time in a process; a second call
+/// waits for the first to finish.
 pub fn run(image: &Path, options: &Options) -> Result<Run> {
     let firmware = find_firmware()?;
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
 
     // The firmware writes to its settings file, so each run gets a fresh copy.
     let run_dir = output_dir().join("run");
