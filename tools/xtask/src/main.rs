@@ -14,7 +14,7 @@ usage: cargo xtask <command>
   run     build, then boot the image in QEMU and show its serial output
   test    run every test: on this machine, then inside QEMU
   bench   boot the benchmarks in QEMU and compare with bench/budgets.toml
-  loc     count trusted-core lines and check the 25,000 line budget
+  loc     count trusted-core lines; non-test code must stay under 25,000
 ";
 
 fn main() -> ExitCode {
@@ -104,10 +104,21 @@ fn cmd_bench() -> Result<()> {
 
 fn cmd_loc() -> Result<()> {
     let count = loc::count()?;
+    println!("{:<8} {:>8} {:>8}", "", "code", "tests");
     for (dir, lines) in &count.per_dir {
-        println!("{:<8} {lines:>6} lines", format!("{dir}/"));
+        println!(
+            "{:<8} {:>8} {:>8}",
+            format!("{dir}/"),
+            lines.code,
+            lines.tests
+        );
     }
-    println!("trusted core: {} of {} lines", count.total, loc::BUDGET);
+    println!(
+        "trusted core: {} of {} lines of non-test code (plus {} lines of tests, not limited)",
+        count.total.code,
+        loc::BUDGET,
+        count.total.tests
+    );
     if !loc::within_budget(count.total) {
         return Err("the trusted core is over its line budget".into());
     }

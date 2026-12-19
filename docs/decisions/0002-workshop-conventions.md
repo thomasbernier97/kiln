@@ -25,7 +25,7 @@ is not the binary that runs.
 parsed by hand. This keeps a fresh clone fast to build. It will change in
 Milestone 2, when `kiln-build` needs Wasmtime's compiler.
 
-## What counts as a trusted-core line
+## What counts as a trusted-core line (replaced by decision 0004)
 
 `cargo xtask loc` counts lines in `.rs` files under `core/` and `rt/` that
 are not blank and not only a `//` comment. Tests inside those folders count.

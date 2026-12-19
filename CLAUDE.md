@@ -47,7 +47,8 @@ Ask the owner before:
 - Do not weaken, skip or delete a test to make it pass. If a target is missed
   or something does not work, say so plainly and record it in
   `docs/status.md`.
-- The trusted core stays under 25,000 lines of Rust, counted by CI.
+- The trusted core stays under 25,000 lines of non-test Rust, counted by CI.
+  Test lines are reported separately and not limited (decision 0004).
 
 ## Before using a dependency
 
