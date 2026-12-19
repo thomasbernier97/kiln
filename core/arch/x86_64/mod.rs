@@ -1,53 +1,104 @@
 //! Everything specific to x86-64. The rest of the core uses only what this
 //! module exports.
+//!
+//! Parts that are pure logic (decoding a fault, page-table layout) also
+//! build on the build machine for unit tests. Parts that touch hardware are
+//! only built for the bare-metal target.
 
-use core::arch::asm;
+pub mod fault;
 
+#[cfg(target_os = "none")]
+mod cpu;
+#[cfg(target_os = "none")]
+mod interrupts;
+#[cfg(target_os = "none")]
 mod port;
+#[cfg(target_os = "none")]
 pub mod serial;
+#[cfg(target_os = "none")]
+mod tables;
 
-/// How a run inside the emulator ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExitStatus {
-    Pass,
-    Fail,
-}
+#[cfg(target_os = "none")]
+pub use hardware::*;
 
-/// I/O port of QEMU's `isa-debug-exit` device, as configured by the launcher.
-const DEBUG_EXIT_PORT: u16 = 0xf4;
+#[cfg(target_os = "none")]
+mod hardware {
+    use core::arch::asm;
 
-/// Stops the emulator and reports `status` through its exit code. On a
-/// machine without the debug-exit device this just stops the CPU.
-///
-/// QEMU exits with `(value << 1) | 1`, so Pass is exit code 33 and Fail 35.
-pub fn exit_emulator(status: ExitStatus) -> ! {
-    let value: u32 = match status {
-        ExitStatus::Pass => 0x10,
-        ExitStatus::Fail => 0x11,
-    };
-    // SAFETY: writing to this port either reaches the debug-exit device or,
-    // if the device is absent, is ignored by the machine.
-    unsafe { port::write_u32(DEBUG_EXIT_PORT, value) };
-    halt_forever()
-}
+    use super::{cpu, interrupts, port, tables};
 
-/// Stops this CPU for good.
-pub fn halt_forever() -> ! {
-    loop {
-        // SAFETY: disabling interrupts and halting touches no memory and
-        // leaves the CPU idle, which is the intent.
-        unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
+    /// How a run inside the emulator ended.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ExitStatus {
+        Pass,
+        Fail,
     }
-}
 
-/// The CPU's time-stamp counter: a count of ticks since reset.
-pub fn timestamp() -> u64 {
-    let low: u32;
-    let high: u32;
-    // SAFETY: `lfence` and `rdtsc` only read CPU state and write the two
-    // named registers. `rdtsc` is permitted in supervisor mode.
-    unsafe {
-        asm!("lfence", "rdtsc", out("eax") low, out("edx") high, options(nomem, nostack));
+    /// I/O port of QEMU's `isa-debug-exit` device, as set by the launcher.
+    const DEBUG_EXIT_PORT: u16 = 0xf4;
+
+    /// Stops the emulator and reports `status` through its exit code. On a
+    /// machine without the debug-exit device this just stops the CPU.
+    ///
+    /// QEMU exits with `(value << 1) | 1`: Pass is exit code 33, Fail is 35.
+    pub fn exit_emulator(status: ExitStatus) -> ! {
+        let value: u32 = match status {
+            ExitStatus::Pass => 0x10,
+            ExitStatus::Fail => 0x11,
+        };
+        // SAFETY: writing to this port either reaches the debug-exit device
+        // or, if the device is absent, is ignored by the machine.
+        unsafe { port::write_u32(DEBUG_EXIT_PORT, value) };
+        halt_forever()
     }
-    (u64::from(high) << 32) | u64::from(low)
+
+    /// Stops this CPU for good.
+    pub fn halt_forever() -> ! {
+        loop {
+            // SAFETY: disabling interrupts and halting touches no memory and
+            // leaves the CPU idle, which is the intent.
+            unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
+        }
+    }
+
+    /// The CPU's time-stamp counter: a count of ticks since reset.
+    pub fn timestamp() -> u64 {
+        let low: u32;
+        let high: u32;
+        // SAFETY: `lfence` and `rdtsc` only read CPU state and write the two
+        // named registers. `rdtsc` is permitted in supervisor mode.
+        unsafe {
+            asm!("lfence", "rdtsc", out("eax") low, out("edx") high, options(nomem, nostack));
+        }
+        (u64::from(high) << 32) | u64::from(low)
+    }
+
+    /// Sets up the boot CPU: its own segment and interrupt tables, a handler
+    /// for every exception, and floating point.
+    ///
+    /// # Safety
+    /// Must be called exactly once, on the boot CPU, with interrupts off,
+    /// before anything relies on exceptions being handled.
+    pub unsafe fn init_boot_cpu() {
+        // SAFETY: the caller guarantees this is the single early call on the
+        // boot CPU, which is what both functions require.
+        unsafe {
+            tables::load_boot_cpu();
+            interrupts::load();
+        }
+        cpu::enable_floating_point();
+    }
+
+    /// How many breakpoint exceptions have been handled.
+    pub fn breakpoints_seen() -> u64 {
+        interrupts::breakpoints_seen()
+    }
+
+    /// Raises a breakpoint exception, which the core handles and returns
+    /// from. Used to check that exception handling works.
+    pub fn breakpoint() {
+        // SAFETY: `int3` raises exception 3, whose handler returns to the
+        // next instruction with all registers restored.
+        unsafe { asm!("int3", options(nomem, nostack)) };
+    }
 }

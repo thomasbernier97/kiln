@@ -1,0 +1,106 @@
+//! Start-up: from the boot loader's hand-off to the core's main function.
+
+use core::hint::black_box;
+use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use crate::arch::{self, ExitStatus};
+use crate::cmdline::{self, Mode};
+use crate::{limine, println, testing};
+
+#[used]
+#[unsafe(link_section = ".limine_requests_start")]
+static REQUESTS_START: limine::RequestsStartMarker = limine::RequestsStartMarker::new();
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+static BASE_REVISION: limine::BaseRevision = limine::BaseRevision::new(6);
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+static CMDLINE: limine::Request<limine::CmdlineResponse> = limine::Request::new(limine::CMDLINE);
+
+#[used]
+#[unsafe(link_section = ".limine_requests_end")]
+static REQUESTS_END: limine::RequestsEndMarker = limine::RequestsEndMarker::new();
+
+/// The time-stamp counter when the boot loader handed over.
+static ENTRY_TIMESTAMP: AtomicU64 = AtomicU64::new(0);
+
+/// The time-stamp counter at hand-off from the boot loader.
+pub fn entry_timestamp() -> u64 {
+    ENTRY_TIMESTAMP.load(Ordering::Relaxed)
+}
+
+/// Called once by `_start`, on the boot CPU, with interrupts off.
+pub fn entry() -> ! {
+    ENTRY_TIMESTAMP.store(arch::timestamp(), Ordering::Relaxed);
+    arch::serial::init();
+
+    if !BASE_REVISION.is_supported() {
+        println!("kiln: boot loader does not support protocol revision 6");
+        arch::exit_emulator(ExitStatus::Fail);
+    }
+
+    // SAFETY: this is the boot CPU's first and only call, made before
+    // anything depends on the CPU tables.
+    unsafe { arch::init_boot_cpu() };
+
+    let cmdline = CMDLINE.response().map_or("", |r| r.as_str());
+    main(cmdline)
+}
+
+/// The core's main function: everything is set up, decide what to do.
+fn main(cmdline: &str) -> ! {
+    deliberate_failures(cmdline);
+    match cmdline::mode(cmdline) {
+        Mode::Run => println!("kiln: core started"),
+        Mode::Test => {
+            testing::run_all();
+        }
+        Mode::Bench => run_benchmarks(),
+    }
+    arch::exit_emulator(ExitStatus::Pass)
+}
+
+/// Failures the test suite asks for, to check that they are reported
+/// properly instead of resetting or hanging the machine.
+fn deliberate_failures(cmdline: &str) {
+    if cmdline::has_word(cmdline, "selftest=panic") {
+        panic!("deliberate panic requested by selftest=panic");
+    }
+    if cmdline::has_word(cmdline, "selftest=badaccess") {
+        println!("kiln: writing to an unmapped address, as requested by selftest=badaccess");
+        let nowhere = black_box(0x0000_1234_5678_9000_u64) as *mut u64;
+        // SAFETY: deliberately not sound. Nothing is mapped at this address,
+        // so the write faults; the point is to exercise the fault handler.
+        unsafe { nowhere.write_volatile(1) };
+        println!("kiln: the write did not fault");
+        arch::exit_emulator(ExitStatus::Fail);
+    }
+}
+
+/// Benchmarks print one line each: `bench: <name> <value> <unit>`.
+fn run_benchmarks() {
+    // Checks the harness itself: the cost of 1000 turns of an empty loop.
+    let mut best = u64::MAX;
+    for _ in 0..20 {
+        let start = arch::timestamp();
+        for i in 0..1000u64 {
+            black_box(i);
+        }
+        best = best.min(arch::timestamp() - start);
+    }
+    println!("bench: empty_loop_1000 {best} tsc_ticks");
+    println!("bench: done");
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    if let Some(test) = testing::running() {
+        println!("FAILED");
+        println!("kiln: test {test} failed");
+    }
+    println!("kiln: PANIC: {info}");
+    arch::exit_emulator(ExitStatus::Fail)
+}
