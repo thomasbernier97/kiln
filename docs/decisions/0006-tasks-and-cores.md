@@ -94,7 +94,9 @@ core. Fine for now; to be made selective later.
   and then checks whether the receiver is asleep; the receiver announces
   sleep and then checks its queues. Both orderings are strict, so a message
   is never left with a sleeping core.
-- **A busy core reads its inbox once per timer tick; an idle core reads it
+- *(Replaced by decision 0007: a core now checks its inbox at every
+  scheduling point, and urgent messages reach a busy program promptly.)*
+  **A busy core reads its inbox once per timer tick; an idle core reads it
   at once.** Checking on every yield cost more than the task switch itself.
   So a message to a busy core can wait up to 1 ms.
 
@@ -109,8 +111,8 @@ senders); checking the inbox on every yield (cost about 5 ns per switch).
   pools (eight block sizes), with no lock. A block freed on another core
   joins that core's pool. Larger allocations use the shared heap.
 
-Not done: returning pool memory to the shared heap; pools for 2 MiB
-blocks.
+Not done: pools for 2 MiB blocks. (Returning pool memory to the shared
+heap was added in decision 0007.)
 
 ## Running time is sampled
 

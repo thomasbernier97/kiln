@@ -4,8 +4,10 @@ Last updated: 2026-12-19
 
 ## Where we are
 
-**Phase A, Milestone 3 complete. Waiting for the owner's review.** This is
-the last milestone of Phase A, "Foundations".
+**Phase A accepted. The hardening pass requested before Phase B is
+complete and awaits the owner's review.** Its results are in the section
+"Hardening pass" below; the tables in this section and the next reflect
+the code after it.
 
 | Step | State |
 | --- | --- |
@@ -13,7 +15,8 @@ the last milestone of Phase A, "Foundations".
 | Milestone 0: Workshop | Done, accepted |
 | Milestone 1: Boot and core skeleton | Done, accepted |
 | Milestone 2: First WebAssembly in supervisor mode | Done, accepted |
-| Milestone 3: Tasks and cores | Done, awaiting review |
+| Milestone 3: Tasks and cores | Done, accepted |
+| Hardening pass before Phase B | Done, awaiting review |
 
 ## Design targets: where they stand
 
@@ -22,27 +25,168 @@ machine. "On track" and "off track" are the only verdicts until bare metal.
 
 | Operation | Target | Measured (lowest / median / highest of ten runs) | Instructions | Verdict |
 | --- | --- | --- | --- | --- |
-| Import call into the core | under 5 ns | 2.13 / 2.18 / 2.36 ns | 31 | On track |
-| Task switch | under 20 ns | 17.34 / 17.52 / 19.13 ns | 122 | On track, with little room |
-| Task creation (reusing a stack) | under 200 ns | 12.51 / 12.67 / 13.26 ns | 137 | On track |
-| Posting a message to a busy core | under 30 ns | 3.98 / 6.81 / 7.35 ns | 33 | On track |
-| Posting a message to a core that is emptying its inbox continuously | under 30 ns | 59.36 / 61.43 / 62.56 ns | 33 | **Off track** |
+| Import call into the core | under 5 ns | 2.14 / 2.17 / 2.19 ns | 31 | On track |
+| Task switch | under 20 ns | 15.31 / 15.39 / 15.51 ns | 107 | On track |
+| Task creation (a ready stack) | under 200 ns | 11.17 / 11.24 / 11.41 ns | 132 | On track |
+| Posting a message to a core busy with a program | under 30 ns | 6.48 / 7.00 / 7.50 ns | 37 | On track |
+| Posting a message to a core that is emptying its inbox continuously | under 30 ns | 47.59 / 50.81 / 56.44 ns | 37 | **Off track** |
 
-See "Measurements" for the conditions and the caveats.
+These are the figures from the hardening pass (2026-12-19, 16:07 UTC). The
+figures from the end of Milestone 3 are kept under "Measurements".
+
+See "Hardening pass" and "Measurements" for the conditions and caveats.
+
+## Hardening pass
+
+Requested by the owner before Phase B. Each item was measured before and
+after. Design notes are in decision 0007. All timings: QEMU 11.1.4 with
+KVM, 4 virtual cores pinned to host CPUs 0 to 3, AMD Ryzen 9 5900X, with
+nothing else running on the machine by the owner's account (load average
+between 1.6 and 5.3 during the runs, most of it from these tests).
+
+### Summary
+
+| # | Item | Before | After | Outcome |
+| --- | --- | --- | --- | --- |
+| 1 | Contended message post | 61.4 ns | 50.8 ns | Improved; **still over the 30 ns target** |
+| 1 | Queue layout | (not checked) | Sender's count, receiver's count and items on separate cache lines; each side caches the other's count | Confirmed, and pinned by a test |
+| 2 | Task switch | 17.48 ns, 122 instructions | 15.37 ns, 107 instructions | Improved by 12% |
+| 3a | Inbox check on a busy core | once per timer tick | every scheduling point, one memory read when empty | Done |
+| 3b | Urgent message to a core running a program | 505 µs (same as normal) | 219 ns median | Done, **without an interrupt** |
+| 3 | Normal message to a core running a program | 509 µs median | 506 µs median | **Unchanged, by design** (see below) |
+| 4 | Idle cores wait 20 µs before sleeping | 0.88 million messages/s, 86% needing a wake-up | 16 million messages/s, 0.01% | Large improvement |
+| 5 | Task creation, no ready stack | 25.6 µs | 3.7 µs | Faster, but **not because of a code change** (see below) |
+| 5 | Task creation, ready stack | 12.67 ns | 11.24 ns | Each core now keeps 4 stacks ready |
+| 6 | Stress test of program memory across cores | none | 24.3 million programs in 5 minutes, no errors | Done; found a real leak on the way |
+| 7 | One-minute message test on 12 cores | not run | 1.19 billion messages, none lost | Passed |
+| 8 | Linux `getppid` on the host | not measured | 243.8 ns | Recorded in `docs/notes/syscall-baseline.md` |
+
+### Things that did not improve, or need explaining
+
+- **Contended message post is still off track** at about 51 ns. Batching
+  helps less than hoped, because a receiver that keeps pace with the sender
+  takes batches of one. See decision 0007.
+- **A normal message to a core running a program that never calls into
+  the core still waits about half a millisecond** (up to 1.2 ms): the
+  program only reaches a scheduling point when its time slice ends.
+  Anything that must be prompt has to be posted as urgent. The delay to a
+  core that is busy with tasks that yield often was not measured
+  separately; it should be small, since such a core checks at every yield.
+- **Urgent messages are prompt on the median, not always.** The longest of
+  200 samples was under 1 µs in six of ten runs, but 1.4, 2.2, 11.7 and
+  19.7 µs in the others.
+- **An urgent message makes every running program on every core do one
+  early check**, because Wasmtime's counter is shared by all of them.
+- **Task creation with no ready stack: the 7-fold drop is mostly not
+  Kiln's doing.** The code that maps a new stack did not change. The time
+  is dominated by the host making physical memory available the first
+  time the virtual machine touches it, and which memory the benchmark
+  happens to get changed. Treat "a few to a few tens of microseconds" as
+  the honest figure.
+- **Posting costs 4 more instructions** (37, was 33): the price of the
+  "messages waiting" flag.
+- **The stress test's memory use still creeps up slowly.** After the pool
+  fix it no longer runs out of memory, but frames in use after warm-up
+  were 376 to 1,418 in runs of 15 to 90 seconds and 2,408 after 300
+  seconds. That suggests slow growth, probably the shared heap fragmenting
+  as pools hand blocks back, rather than a level plateau. Not
+  investigated.
+- **Idle cores now use CPU for 20 µs after their last work.** Tunable.
+
+### Item 2: task switch, before against after
+
+The code before the pass (commit `ea96268`) and after, built side by side
+and run alternately. Nanoseconds per switch.
+
+| Run | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | Lowest | Median | Highest |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Before | 17.47 | 17.51 | 17.74 | 17.31 | 17.49 | 17.47 | 17.49 | 17.31 | 17.49 | 17.27 | 17.27 | 17.48 | 17.74 |
+| After | 15.40 | 15.44 | 15.66 | 15.37 | 15.27 | 15.38 | 15.27 | 15.23 | 15.29 | 15.47 | 15.23 | 15.37 | 15.66 |
+
+The import call, untouched by the pass, measured 2.14 to 2.19 ns in the
+"before" builds and 2.10 to 2.18 ns in the "after" builds, so the machine
+was steady.
+
+### Item 4: idle wait
+
+The message test for 20 seconds at each setting, 4 cores.
+
+| Idle wait | Messages per second | Wake-up interrupts, as a share of messages |
+| --- | --- | --- |
+| 0 (sleep at once) | 878,017 | 86.2% |
+| 1 µs | 1,565,661 | 44.6% |
+| 2 µs | 10,540,900 | 2.5% |
+| 5 µs | 16,009,231 | 0.05% |
+| 20 µs (the default) | 15,996,895 | 0.013% |
+| 50 µs | 16,033,987 | 0.007% |
+| 200 µs | 16,283,840 | 0.0003% |
+
+Nothing was lost at any setting.
+
+### Item 6: stress test
+
+`cargo xtask stress`: every core creates programs; each program is used on
+the next core and ended on the one after, so memory is always unmapped on
+a core other than the one that last used it.
+
+| What | Value |
+| --- | --- |
+| Run | 300 s, 4 cores, commit `3cad3e5`, 15:56 to 16:01 UTC |
+| Programs that completed the relay | 24,263,805 |
+| Errors (memory not zero, or a value not reading back) | 0 |
+| Frames in use at the end beyond the level after warm-up | 2,408 (9.4 MiB) |
+
+Checked by sabotage: with the "make other cores forget" step removed, the
+test fails after 14 programs.
+
+A 15-second version runs in the normal checks.
+
+### Item 7: 12 cores
+
+`cargo xtask soak 60 12`, 16:05 UTC: 1,189,838,167 messages in 60 s, 0
+lost, 0 out of order, 36,193 wake-ups. Each of the 12 cores received
+between 99.14 and 99.17 million.
+
+### The ten runs
+
+16:07 to 16:08 UTC, commit `3cad3e5`.
+
+| Run | Task switch (ns) | Task creation (ns) | Post (ns) | Post, contended (ns) | Normal delay, median (µs) | Normal delay, longest (µs) | Urgent delay, median (ns) | Urgent delay, longest (ns) | New-stack creation (µs) | Import call (ns) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 15.34 | 11.23 | 6.69 | 49.52 | 509 | 995 | 219 | 869 | 3.66 | 2.15 |
+| 2 | 15.50 | 11.37 | 6.84 | 47.59 | 504 | 897 | 219 | 1,369 | 4.36 | 2.19 |
+| 3 | 15.47 | 11.41 | 7.50 | 56.44 | 504 | 897 | 219 | 339 | 3.77 | 2.19 |
+| 4 | 15.51 | 11.26 | 7.33 | 51.79 | 509 | 897 | 219 | 489 | 3.72 | 2.19 |
+| 5 | 15.51 | 11.35 | 7.13 | 53.12 | 504 | 897 | 229 | 19,706 | 4.15 | 2.16 |
+| 6 | 15.34 | 11.19 | 7.07 | 50.20 | 509 | 955 | 209 | 2,168 | 3.69 | 2.17 |
+| 7 | 15.35 | 11.18 | 6.48 | 50.29 | 512 | 896 | 219 | 409 | 3.63 | 2.16 |
+| 8 | 15.32 | 11.18 | 6.83 | 51.33 | 501 | 1,247 | 219 | 11,714 | 3.61 | 2.16 |
+| 9 | 15.43 | 11.34 | 6.94 | 53.52 | 509 | 897 | 219 | 619 | 4.29 | 2.19 |
+| 10 | 15.31 | 11.17 | 7.06 | 47.88 | 503 | 896 | 219 | 839 | 3.66 | 2.14 |
+| **Lowest** | 15.31 | 11.17 | 6.48 | 47.59 | 501 | 896 | 209 | 339 | 3.61 | 2.14 |
+| **Median** | 15.39 | 11.24 | 7.00 | 50.81 | 506 | 897 | 219 | 854 | 3.71 | 2.17 |
+| **Highest** | 15.51 | 11.41 | 7.50 | 56.44 | 512 | 1,247 | 229 | 19,706 | 4.36 | 2.19 |
+
+The delays are measured to a core running a program that never calls into
+the core of its own accord, 200 samples per run.
 
 ## Carried forward
 
 Nothing is scheduled; Phase A ends here. These are the known gaps a next
 phase starts from.
 
-- Task switch is only about 12% under its target. Most of its 122
-  instructions are the scheduler's bookkeeping, not the switch itself.
 - Posting to a core that is draining its inbox at the same moment costs
-  about twice the target, because the two cores contend for the same
-  memory. A smarter receiver (taking messages in batches) would help.
-- Task creation is measured with a reused stack. Creating a task when no
-  spare stack exists maps 1 MiB of memory and has not been measured.
-- A message to a busy core waits up to 1 ms (one timer tick).
+  about 51 ns against a 30 ns target, after the hardening pass.
+- A normal message to a core running a program that never calls into the
+  core waits for the end of the time slice, up to about 1 ms. Urgent
+  messages do not.
+- An urgent message makes every running program on every core do one
+  early check, because Wasmtime's counter is engine-wide.
+- The stress test's memory use creeps up slowly; probably fragmentation
+  in the shared heap. Not investigated.
+- The core's own starting context on each core only runs when no task is
+  ready there, so long-running work in it can be starved by a task. Two
+  tests tripped over this; both now run their driver as a task.
 - Every release of program memory interrupts every core. To be made
   selective.
 - AVX is off: programs cannot use AVX or FMA instructions.
@@ -118,8 +262,8 @@ workflow.
     sleeping cores with an interrupt.
 - `kiln-rt`: the one crate that touches Wasmtime.
 - `kiln-build`: precompiles programs and assembles the disk image.
-- `cargo xtask build | run | test | bench | loc | soak`.
-- 147 tests: 84 on the host, 13 that boot QEMU, 50 inside the booted core.
+- `cargo xtask build | run | test | bench | loc | soak | stress`.
+- 158 tests: 94 on the host, 14 that boot QEMU, 50 inside the booted core.
 - CI that checks formatting and lints, builds, boots with KVM, runs all
   tests, checks the line budget and runs the benchmarks, including the
   gated instruction counts.
@@ -134,13 +278,15 @@ Identical on every run and every machine.
 | What | Value |
 | --- | --- |
 | One call from a program into the core and back | 31 instructions |
-| One task switch, including the scheduler's work | about 122 instructions |
-| Creating one task, reusing a stack | about 137 instructions |
-| Posting one message | 33 instructions |
+| One task switch, including the scheduler's work | about 107 instructions (122 before the hardening pass) |
+| Creating one task, with a ready stack | about 132 instructions |
+| Posting one message | 37 instructions (33 before the hardening pass) |
 | 1000 turns of an empty loop in a program | 10,320 instructions (was 3,261 before time slices: the tick check costs 7 instructions a turn) |
 | Counting self-check: a loop of exactly 2000 instructions | 2,007 |
 
-### Timings: the ten runs
+### Timings at the end of Milestone 3: the ten runs
+
+Superseded by the hardening pass above; kept for the record.
 
 2026-12-19, 15:24 to 15:25 UTC, commit `0734c02`. AMD Ryzen 9 5900X,
 "performance" frequency setting, QEMU 11.1.4 with KVM, 4 virtual cores,
@@ -191,7 +337,7 @@ What each one measures, and what it leaves out:
 | Firmware hand-off to the core's main function | 50 to 550 ms depending on machine load; the core's share is steady at 16 to 18 ms |
 | A sleeping core woken by a message and handling it | 14 microseconds (one run) |
 | A one-second wait in the core, timed from outside | 1.001 s |
-| Trusted core size | 4,029 of 25,000 lines of non-test code, plus 1,815 lines of tests |
+| Trusted core size | 4,490 of 25,000 lines of non-test code, plus 1,992 lines of tests |
 
 ## Open questions and risks
 
@@ -200,7 +346,7 @@ What each one measures, and what it leaves out:
   alongside the other QEMU tests. It now runs in its own test program,
   never in parallel with them, and every QEMU timeout saves the serial
   output to `target/kiln/timeouts/` (uploaded by CI on failure). It has not
-  recurred. Clean full runs since the change: about 10 locally and 4 on
+  recurred. Clean full runs since the change: about 14 locally and 8 on
   GitHub. This item stays open until it has a cause or 50 clean full runs.
 - **The two-speed import-call timing is not fully explained.** It is a
   host-side effect that disappears when QEMU is pinned; see
