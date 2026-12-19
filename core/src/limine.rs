@@ -328,6 +328,98 @@ pub struct BootFile {
     pub contents: &'static [u8],
 }
 
+/// Asks the boot loader to start the machine's other CPU cores and park
+/// them until the core gives each somewhere to go.
+#[repr(C, align(8))]
+pub struct MpRequest {
+    id: [u64; 4],
+    revision: u64,
+    response: UnsafeCell<*const MpResponse>,
+    flags: u64,
+}
+
+// SAFETY: as for `Request`.
+unsafe impl Sync for MpRequest {}
+
+impl MpRequest {
+    /// Flag: leave the interrupt controllers in x2APIC mode.
+    const X2APIC: u64 = 1;
+
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self {
+            id: [
+                COMMON_MAGIC[0],
+                COMMON_MAGIC[1],
+                0x95a67b819a1b857e,
+                0xa0b61b723b6a73e0,
+            ],
+            revision: 0,
+            response: UnsafeCell::new(core::ptr::null()),
+            flags: Self::X2APIC,
+        }
+    }
+
+    pub fn response(&self) -> Option<&'static MpResponse> {
+        // SAFETY: as for `Request::response`.
+        unsafe { self.response.get().read_volatile().as_ref() }
+    }
+}
+
+#[repr(C)]
+pub struct MpResponse {
+    revision: u64,
+    flags: u32,
+    /// The hardware identifier of the core that booted the machine.
+    pub boot_core_apic_id: u32,
+    cpu_count: u64,
+    cpus: *const *const MpCpu,
+}
+
+impl MpResponse {
+    /// Every CPU core, including the one that booted the machine.
+    pub fn cpus(&self) -> impl Iterator<Item = &'static MpCpu> {
+        // SAFETY: the protocol says `cpus` points to `cpu_count` valid
+        // pointers, each to a record that stays valid.
+        let pointers = unsafe { core::slice::from_raw_parts(self.cpus, self.cpu_count as usize) };
+        // SAFETY: as above.
+        pointers.iter().map(|cpu| unsafe { &**cpu })
+    }
+}
+
+/// One CPU core as the boot loader describes it.
+#[repr(C)]
+pub struct MpCpu {
+    processor_id: u32,
+    /// The hardware identifier of this core.
+    pub apic_id: u32,
+    reserved: u64,
+    goto_address: core::sync::atomic::AtomicU64,
+    extra_argument: core::sync::atomic::AtomicU64,
+}
+
+impl MpCpu {
+    /// Releases a parked core: it jumps to `entry`, on a stack the boot
+    /// loader provides, with a pointer to this record as its argument.
+    /// `argument` can be read back with [`MpCpu::argument`].
+    ///
+    /// # Safety
+    /// The core must be one the boot loader parked and that has not been
+    /// started yet, and `entry` must be prepared to run on it.
+    pub unsafe fn start(&self, entry: extern "C" fn(&'static MpCpu) -> !, argument: u64) {
+        use core::sync::atomic::Ordering;
+        self.extra_argument.store(argument, Ordering::SeqCst);
+        // The parked core watches this field; the write releases it.
+        self.goto_address
+            .store(entry as usize as u64, Ordering::SeqCst);
+    }
+
+    pub fn argument(&self) -> u64 {
+        self.extra_argument
+            .load(core::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +441,9 @@ mod tests {
         assert_eq!(size_of::<TscFrequencyResponse>(), 16);
         assert_eq!(size_of::<StackSizeRequest>(), 56);
         assert_eq!(size_of::<ModuleRequest>(), 64);
+        assert_eq!(size_of::<MpRequest>(), 56);
+        assert_eq!(size_of::<MpResponse>(), 32);
+        assert_eq!(size_of::<MpCpu>(), 32);
         assert!(ModuleRequest::new().modules().next().is_none());
     }
 

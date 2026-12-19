@@ -81,6 +81,10 @@ pub enum Cpu {
 
 pub struct Options {
     pub cpu: Cpu,
+    /// How many CPU cores the virtual machine has. Ignored in
+    /// instruction-counting mode, which always uses one: the count is
+    /// shared by all virtual cores, so a second core would disturb it.
+    pub cores: u32,
     pub timeout: Duration,
     /// Copy serial output to this process's standard output as it arrives.
     pub echo: bool,
@@ -90,6 +94,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             cpu: Cpu::Hardware,
+            cores: 4,
             timeout: Duration::from_secs(60),
             echo: false,
         }
@@ -186,6 +191,11 @@ pub fn run(image: &Path, options: &Options) -> Result<Run> {
     let vars = run_dir.join(format!("ovmf-vars-{}-{id}.fd", std::process::id()));
     fs::copy(&firmware.vars, &vars)?;
 
+    let cores = if options.cpu == Cpu::CountInstructions {
+        1
+    } else {
+        options.cores.max(1)
+    };
     // `KILN_QEMU_CPUS=4` (or a list such as `0-3`) confines QEMU to those
     // host CPUs, which makes timings steadier. See
     // docs/notes/two-speed-timing.md.
@@ -198,7 +208,7 @@ pub fn run(image: &Path, options: &Options) -> Result<Run> {
         _ => Command::new("qemu-system-x86_64"),
     };
     command
-        .args(["-machine", "q35", "-m", "256M", "-smp", "1"])
+        .args(["-machine", "q35", "-m", "256M", "-smp", &cores.to_string()])
         .args(accelerator_args(options.cpu)?)
         .arg("-drive")
         .arg(format!(

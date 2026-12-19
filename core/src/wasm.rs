@@ -55,27 +55,36 @@ fn paging_access(access: Access) -> Option<paging::Access> {
 
 /// Unmaps everything in a range and returns the frames to the allocator.
 ///
+/// The order matters once more than one core is running. A core that used
+/// these pages may still have their mappings cached. If a frame went back
+/// to the allocator first, it could be handed to someone else while that
+/// core could still reach it through the stale mapping. So: unmap, make
+/// every core forget the mappings, and only then free the frames.
+///
 /// # Safety
 /// Nothing may use the range's current contents afterwards.
 unsafe fn discard(start: u64, len: u64) -> bool {
-    let done = with_core_space(|space, mem| {
+    let mut frames = Vec::new();
+    let unmapped = with_core_space(|space, mem| {
         // SAFETY: the caller guarantees the contents are no longer used.
-        // Each page's cached mapping is dropped before its frame is freed,
-        // and every frame mapped in this region was allocated for it alone
-        // by `protect` below, as a single 4 KiB frame.
         unsafe {
             space.unmap_sparse(mem, start, len, |virt, phys, _size| {
                 arch::flush_page(virt);
-                free_frames(phys, 0);
+                frames.push(phys);
             })
         }
         .is_ok()
     });
-    // Other cores may still have these pages' mappings cached. They must
-    // forget them before the frames, already back with the allocator, can
-    // be handed out again; waiting here, inside this function, ensures it.
-    arch::flush_other_cores(crate::percore::online_count().saturating_sub(1));
-    done
+    if !frames.is_empty() {
+        arch::flush_other_cores(crate::percore::online_count().saturating_sub(1));
+    }
+    for phys in frames {
+        // SAFETY: the page is unmapped and no core has its mapping cached
+        // any more. Every frame mapped in this region was allocated for it
+        // alone by `protect` below, as a single 4 KiB frame.
+        unsafe { free_frames(phys, 0) };
+    }
+    unmapped
 }
 
 // SAFETY: address ranges come from an allocator over a region nothing else
@@ -100,7 +109,8 @@ unsafe impl Platform for CorePlatform {
             return false;
         };
         let wanted = paging_access(access);
-        with_core_space(|space, mem| {
+        let mut access_changed = false;
+        let done = with_core_space(|space, mem| {
             for virt in (start..start + len).step_by(PAGE_4K as usize) {
                 match (space.translate(mem, virt), wanted) {
                     (None, None) => {}
@@ -133,6 +143,7 @@ unsafe impl Platform for CorePlatform {
                             // cached mapping is dropped straight away.
                             let changed = unsafe { space.set_access(mem, virt, PAGE_4K, access) };
                             arch::flush_page(virt);
+                            access_changed = true;
                             if changed.is_err() {
                                 return false;
                             }
@@ -141,7 +152,14 @@ unsafe impl Platform for CorePlatform {
                 }
             }
             true
-        })
+        });
+        if access_changed {
+            // Another core may have the old, more permissive mapping
+            // cached (for example still writable after code was made
+            // read+execute). Make every core forget it before returning.
+            arch::flush_other_cores(crate::percore::online_count().saturating_sub(1));
+        }
+        done
     }
 
     unsafe fn reset(&self, base: *mut u8, size: usize, access: Access) -> bool {

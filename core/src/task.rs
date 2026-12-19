@@ -405,8 +405,16 @@ mod tests {
         }
     }
 
-    /// Reads the SSE control register.
+    /// Reads the control part of the SSE control-and-status register: the
+    /// rounding mode and exception masks. The low six bits are status
+    /// flags that record what past calculations did (for example "a result
+    /// was rounded"); they are not settings, so they are left out.
     fn mxcsr() -> u32 {
+        const STATUS_FLAGS: u32 = 0x3f;
+        raw_mxcsr() & !STATUS_FLAGS
+    }
+
+    fn raw_mxcsr() -> u32 {
         let mut value = 0u32;
         // SAFETY: stores the register into a local variable.
         unsafe { asm!("stmxcsr [{}]", in(reg) &mut value, options(nostack, preserves_flags)) };

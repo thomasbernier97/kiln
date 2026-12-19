@@ -187,12 +187,24 @@ pub unsafe fn load() {
             };
             *gate = Gate::new(stubs + (vector * STUB_SIZE) as u64, emergency_stack);
         }
-        let pointer = TablePointer {
-            limit: (size_of::<Table>() - 1) as u16,
-            base: TABLE.get() as u64,
-        };
-        asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags));
     }
+    // SAFETY: the table has just been filled in.
+    unsafe { load_on_this_cpu() };
+}
+
+/// Makes this CPU use the interrupt table. Every CPU shares the one table.
+///
+/// # Safety
+/// [`load`] must have run (on the boot core) first, and this CPU's segment
+/// tables must be loaded.
+pub unsafe fn load_on_this_cpu() {
+    let pointer = TablePointer {
+        limit: (size_of::<Table>() - 1) as u16,
+        base: TABLE.get() as u64,
+    };
+    // SAFETY: the table is a filled-in static, so the pointer given to the
+    // CPU stays valid.
+    unsafe { asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags)) };
 }
 
 static BREAKPOINTS: AtomicU64 = AtomicU64::new(0);

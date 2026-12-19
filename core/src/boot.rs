@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::{self, ExitStatus};
 use crate::cmdline::{self, Mode};
-use crate::{clock, limine, mem, percore, println, testing, wasm};
+use crate::{clock, limine, mem, percore, println, smp, testing, wasm};
 
 #[used]
 #[unsafe(link_section = ".limine_requests_start")]
@@ -56,6 +56,10 @@ static TSC_FREQUENCY: limine::Request<limine::TscFrequencyResponse> =
 static MODULES: limine::ModuleRequest = limine::ModuleRequest::new();
 
 #[used]
+#[unsafe(link_section = ".limine_requests")]
+static OTHER_CORES: limine::MpRequest = limine::MpRequest::new();
+
+#[used]
 #[unsafe(link_section = ".limine_requests_end")]
 static REQUESTS_END: limine::RequestsEndMarker = limine::RequestsEndMarker::new();
 
@@ -86,6 +90,11 @@ pub fn boot_file(path_end: &str) -> Option<&'static [u8]> {
         .modules()
         .find(|file| file.path.ends_with(path_end))
         .map(|file| file.contents)
+}
+
+/// The number of CPU cores the boot loader found.
+pub fn cpu_count() -> usize {
+    OTHER_CORES.response().map_or(1, |cpus| cpus.cpus().count())
 }
 
 /// Called once by `_start`, on the boot CPU, with interrupts off.
@@ -135,6 +144,10 @@ extern "C" fn on_core_stack() -> ! {
     percore::set_timer_wanted(!cmdline::has_word(cmdline, "count=instructions"));
     percore::mark_online();
     percore::start_interrupts();
+    if let Some(cpus) = OTHER_CORES.response() {
+        // SAFETY: called once, here, with this core fully set up.
+        unsafe { smp::start_other_cores(cpus) };
+    }
 
     MAIN_TIMESTAMP.store(arch::timestamp(), Ordering::Relaxed);
     main(cmdline)

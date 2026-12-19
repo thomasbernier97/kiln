@@ -24,6 +24,8 @@ pub mod mail;
 pub mod mem;
 #[cfg(target_os = "none")]
 pub mod percore;
+#[cfg(target_os = "none")]
+pub mod smp;
 pub mod sync;
 #[cfg(target_os = "none")]
 pub mod task;

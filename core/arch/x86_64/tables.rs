@@ -51,6 +51,7 @@ struct TablePointer {
 }
 
 impl CpuTables {
+    #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self {
             gdt: [
@@ -141,6 +142,31 @@ pub unsafe fn load_boot_cpu() {
     // SAFETY: `BOOT_CPU` is a static, so it never moves or goes away. The
     // caller guarantees this is the only call, so nothing else is using it.
     unsafe { CpuTables::load(BOOT_CPU.get()) };
+}
+
+/// Makes a set of tables for another CPU core. They live for ever.
+pub fn new_for_core() -> *mut CpuTables {
+    // Built in place on the heap: the structure holds the emergency stacks
+    // and is too large to pass around by value comfortably.
+    let layout = core::alloc::Layout::new::<CpuTables>();
+    // SAFETY: the layout has non-zero size. The memory is checked for
+    // null and then fully initialised before the pointer is returned.
+    unsafe {
+        let tables = alloc::alloc::alloc(layout).cast::<CpuTables>();
+        assert!(!tables.is_null(), "no memory for a core's tables");
+        tables.write(CpuTables::new());
+        tables
+    }
+}
+
+/// Makes the current CPU use `tables`.
+///
+/// # Safety
+/// `tables` must come from [`new_for_core`] and be used by no other CPU.
+pub unsafe fn load_for_core(tables: *mut CpuTables) {
+    // SAFETY: tables from `new_for_core` are never freed or moved, and the
+    // caller guarantees they are this CPU's alone.
+    unsafe { CpuTables::load(tables) };
 }
 
 const _: () = assert!(size_of::<Tss>() == 104);

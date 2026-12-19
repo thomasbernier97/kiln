@@ -158,6 +158,37 @@ crate::core_test! {
 }
 
 crate::core_test! {
+    fn every_core_the_machine_has_is_running() {
+        let count = crate::boot::cpu_count();
+        assert_eq!(online_count(), count);
+        // Each has its own data and its own hardware identifier.
+        let mut ids = alloc::vec::Vec::new();
+        for index in 0..count {
+            let core = get(index).expect("core data");
+            assert_eq!(core.index, index);
+            ids.push(core.apic_id.load(Ordering::Relaxed));
+        }
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), count);
+        crate::print!("({count} cores) ");
+    }
+}
+
+crate::core_test! {
+    fn every_core_takes_timer_ticks() {
+        let count = online_count();
+        let before: alloc::vec::Vec<u64> =
+            (0..count).map(|i| get(i).unwrap().ticks.load(Ordering::Relaxed)).collect();
+        crate::clock::spin_for_ns(20_000_000);
+        for (index, before) in before.iter().enumerate() {
+            let ticks = get(index).unwrap().ticks.load(Ordering::Relaxed) - before;
+            assert!((15..=25).contains(&ticks), "core {index}: {ticks} ticks in 20 ms");
+        }
+    }
+}
+
+crate::core_test! {
     fn timer_ticks_arrive_at_the_right_rate() {
         assert!(arch::interrupts_enabled());
         let core = current();

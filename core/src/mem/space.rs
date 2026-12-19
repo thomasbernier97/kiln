@@ -39,6 +39,13 @@ unsafe impl TableMemory for CoreTableMemory {
 }
 
 static CORE_SPACE: SpinLock<Option<AddressSpace>> = SpinLock::new(None);
+static CORE_ROOT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The physical address of the top-level page table of the core's address
+/// space, for CPU cores that are just starting.
+pub fn core_space_root() -> u64 {
+    CORE_ROOT.load(core::sync::atomic::Ordering::Acquire)
+}
 
 /// Start of the region where the core places mappings it creates while
 /// running. It is far above the direct map and far below the core image.
@@ -123,6 +130,7 @@ pub unsafe fn init_core_space(memory_map: &MemoryMapResponse, image: &Executable
     // and the direct map (which holds the stack in use) at the same offset
     // as before. The space is stored in a static below, so it stays alive.
     unsafe { arch::activate(&space) };
+    CORE_ROOT.store(space.root(), core::sync::atomic::Ordering::Release);
     *CORE_SPACE.lock() = Some(space);
 }
 

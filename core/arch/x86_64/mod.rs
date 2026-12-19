@@ -110,6 +110,36 @@ mod hardware {
         cpu::require_no_execute();
     }
 
+    /// One core's CPU tables. See [`new_core_tables`].
+    pub use super::tables::CpuTables;
+
+    /// Makes the tables another CPU core needs. They live for ever.
+    pub fn new_core_tables() -> *mut CpuTables {
+        tables::new_for_core()
+    }
+
+    /// Sets up a CPU core other than the boot core: the core's page
+    /// tables, its own segment tables, the shared interrupt table and
+    /// floating point.
+    ///
+    /// # Safety
+    /// Must be called once on each such core, first thing, with interrupts
+    /// off. `page_table_root` must be the core's address space and
+    /// `tables` must come from [`new_core_tables`] and be this CPU's alone.
+    pub unsafe fn init_secondary_cpu(page_table_root: u64, tables: *mut CpuTables) {
+        // SAFETY: the core's address space maps the core image and the
+        // direct map (which holds this CPU's current stack) exactly as the
+        // boot loader's tables do, so the switch is invisible to running
+        // code. The rest is as for `init_boot_cpu`.
+        unsafe {
+            cpu::write_cr3(page_table_root);
+            tables::load_for_core(tables);
+            interrupts::load_on_this_cpu();
+        }
+        cpu::enable_floating_point();
+        cpu::require_no_execute();
+    }
+
     /// Makes this CPU use `space`.
     ///
     /// # Safety
