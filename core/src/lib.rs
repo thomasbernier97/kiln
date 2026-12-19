@@ -13,7 +13,11 @@ extern crate alloc;
 pub mod arch;
 
 #[cfg(target_os = "none")]
+pub mod benchmarks;
+#[cfg(target_os = "none")]
 pub mod boot;
+#[cfg(target_os = "none")]
+pub mod bounce;
 pub mod clock;
 pub mod cmdline;
 #[cfg(target_os = "none")]

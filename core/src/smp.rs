@@ -30,12 +30,10 @@ pub unsafe fn start_other_cores(cpus: &MpResponse) -> usize {
             continue;
         }
         let index = percore::online_count();
-        assert!(
-            index < percore::MAX_CORES,
-            "more CPU cores than Kiln supports"
-        );
+        assert!(index < percore::MAX_CORES, "more CPU cores than Kiln supports");
 
         let core: &'static Core = Box::leak(Box::new(Core::new(index)));
+        crate::mail::create_inbox(core, cpus.cpus().count());
         let stack = stacks::alloc().expect("no memory for a core's stack");
         let start = Box::leak(Box::new(Start {
             core,
@@ -49,10 +47,7 @@ pub unsafe fn start_other_cores(cpus: &MpResponse) -> usize {
         // One at a time keeps start-up simple.
         let deadline = crate::clock::now_ns() + 5_000_000_000;
         while percore::online_count() == index {
-            assert!(
-                crate::clock::now_ns() < deadline,
-                "CPU core {index} did not start"
-            );
+            assert!(crate::clock::now_ns() < deadline, "CPU core {index} did not start");
             core::hint::spin_loop();
         }
     }

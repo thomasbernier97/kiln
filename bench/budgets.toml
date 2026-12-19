@@ -55,6 +55,39 @@ max = 100_000
 unit = "tsc_ticks"
 gate = false
 
+# ---- Tasks and messages: timings -----------------------------------------
+#
+# Design targets: task switch under 20 ns, task creation under 200 ns,
+# posting a message to another core under 30 ns. Timings inside a virtual
+# machine are reported, not gated; the instruction counts further down are
+# the gate.
+
+# One switch from one task to another on the same core.
+[task_switch]
+max = 20_000
+unit = "ps"
+gate = false
+
+# Creating a task that is ready to run, reusing a stack from an earlier one.
+[task_create]
+max = 200_000
+unit = "ps"
+gate = false
+
+# Posting a message to another core that is awake.
+[message_post]
+max = 30_000
+unit = "ps"
+gate = false
+
+# Posting a message to another core that is emptying its inbox as fast as
+# it is filled, so the two cores contend for the same cache lines on every
+# message. The worst case for the sender; reported for honesty.
+[message_post_contended]
+max = 30_000
+unit = "ps"
+gate = false
+
 # ---- Instruction counts -------------------------------------------------
 #
 # Measured under QEMU's emulator in instruction-counting mode, where the
@@ -88,5 +121,25 @@ gate = true
 # instruction) loop.
 [spin_loop_instructions_x1000]
 max = 10_400
+unit = "instructions"
+gate = true
+
+# One switch from one task to another on the same core, including the
+# scheduler's own work. Measured: 121,507, that is about 122 instructions.
+[task_switch_instructions_x1000]
+max = 123_000
+unit = "instructions"
+gate = true
+
+# Creating a task that is ready to run, reusing a stack. Measured: 136,500,
+# that is about 137 instructions.
+[task_create_instructions_x1000]
+max = 138_500
+unit = "instructions"
+gate = true
+
+# Posting one message. Measured: 33,078, that is 33 instructions.
+[message_post_instructions_x1000]
+max = 33_600
 unit = "instructions"
 gate = true

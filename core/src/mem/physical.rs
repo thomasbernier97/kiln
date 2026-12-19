@@ -5,6 +5,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::frame::{FRAME_SIZE, FrameAllocator, FrameInfo, Stats};
 use crate::limine::{MemoryMapEntry, MemoryMapResponse};
+use crate::percore::{self, FRAME_CACHE_SIZE};
 use crate::sync::SpinLock;
 
 static DIRECT_MAP_OFFSET: AtomicU64 = AtomicU64::new(0);
@@ -38,16 +39,8 @@ pub unsafe fn init(memory_map: &MemoryMapResponse, direct_map_offset: u64) {
         .map(|e| (e.base.max(FRAME_SIZE) / FRAME_SIZE, e.end() / FRAME_SIZE))
         .filter(|(start, end)| start < end);
 
-    let first = usable
-        .clone()
-        .map(|(start, _)| start)
-        .min()
-        .expect("no usable memory");
-    let last = usable
-        .clone()
-        .map(|(_, end)| end)
-        .max()
-        .expect("no usable memory");
+    let first = usable.clone().map(|(start, _)| start).min().expect("no usable memory");
+    let last = usable.clone().map(|(_, end)| end).max().expect("no usable memory");
     let frame_count = (last - first) as usize;
 
     // The bookkeeping itself needs memory: take it from the start of the
@@ -81,38 +74,80 @@ pub unsafe fn init(memory_map: &MemoryMapResponse, direct_map_offset: u64) {
     *FRAMES.lock() = Some(frames);
 }
 
+/// How many frames move between a core's stock and the shared allocator
+/// at a time.
+const CACHE_BATCH: usize = FRAME_CACHE_SIZE / 2;
+
 /// Takes 2^order frames of physical memory and returns the physical address
 /// of the first. The block is aligned to its own size. Its contents are
 /// whatever was there before.
+///
+/// Single frames come from the calling core's own stock, with no lock. The
+/// stock is refilled from the shared allocator half a stock at a time.
 pub fn alloc_frames(order: usize) -> Option<u64> {
-    let frame = FRAMES
-        .lock()
-        .as_mut()
-        .expect("memory is not set up")
-        .alloc(order)?;
-    Some(frame * FRAME_SIZE)
+    if order != 0 {
+        let frame = FRAMES.lock().as_mut().expect("memory is not set up").alloc(order)?;
+        return Some(frame * FRAME_SIZE);
+    }
+    let core = percore::current();
+    // SAFETY: only the owning core uses its stock, from task context, and
+    // this reference does not outlive the function.
+    let cache = unsafe { &mut *core.frame_cache.get() };
+    let mut count = core.frames_cached.load(Ordering::Relaxed);
+    if count == 0 {
+        let mut frames = FRAMES.lock();
+        let frames = frames.as_mut().expect("memory is not set up");
+        while count < CACHE_BATCH {
+            let Some(frame) = frames.alloc(0) else { break };
+            cache[count] = frame * FRAME_SIZE;
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+    }
+    count -= 1;
+    core.frames_cached.store(count, Ordering::Relaxed);
+    Some(cache[count])
 }
 
 /// Returns a block obtained from [`alloc_frames`] with the same order.
 ///
 /// # Safety
 /// Nothing may use the block afterwards: no pointer into it may be used and
-/// no page table may still map it.
+/// no page table on any core may still map it or have a mapping cached.
 pub unsafe fn free_frames(phys: u64, order: usize) {
     assert!(phys.is_multiple_of(FRAME_SIZE));
-    FRAMES
-        .lock()
-        .as_mut()
-        .expect("memory is not set up")
-        .free(phys / FRAME_SIZE, order);
+    if order != 0 {
+        FRAMES.lock().as_mut().expect("memory is not set up").free(phys / FRAME_SIZE, order);
+        return;
+    }
+    let core = percore::current();
+    // SAFETY: as in `alloc_frames`.
+    let cache = unsafe { &mut *core.frame_cache.get() };
+    let mut count = core.frames_cached.load(Ordering::Relaxed);
+    if count == FRAME_CACHE_SIZE {
+        // The stock is full: give half back.
+        let mut frames = FRAMES.lock();
+        let frames = frames.as_mut().expect("memory is not set up");
+        while count > FRAME_CACHE_SIZE - CACHE_BATCH {
+            count -= 1;
+            frames.free(cache[count] / FRAME_SIZE, 0);
+        }
+    }
+    cache[count] = phys;
+    core.frames_cached.store(count + 1, Ordering::Relaxed);
 }
 
+/// How much physical memory is managed and how much is free, counting the
+/// frames each core holds in its own stock as free.
 pub fn frame_stats() -> Stats {
-    FRAMES
-        .lock()
-        .as_ref()
-        .expect("memory is not set up")
-        .stats()
+    let mut stats = FRAMES.lock().as_ref().expect("memory is not set up").stats();
+    stats.free_frames += (0..percore::online_count().max(1))
+        .filter_map(percore::get)
+        .map(|core| core.frames_cached.load(Ordering::Relaxed))
+        .sum::<usize>();
+    stats
 }
 
 crate::core_test! {
@@ -135,6 +170,27 @@ crate::core_test! {
             free_frames(b, 0);
         }
         assert_eq!(frame_stats(), before);
+    }
+}
+
+crate::core_test! {
+    fn each_core_keeps_its_own_stock_of_frames() {
+        let core = percore::current();
+        let before = frame_stats();
+        // Far more than one stock holds, so the stock is refilled and
+        // drained several times.
+        let frames: alloc::vec::Vec<u64> = (0..1000).map(|_| alloc_frames(0).unwrap()).collect();
+        let mut sorted = frames.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 1000, "a frame was handed out twice");
+        assert_eq!(frame_stats().free_frames, before.free_frames - 1000);
+        for frame in frames {
+            // SAFETY: just allocated, never used.
+            unsafe { free_frames(frame, 0) };
+        }
+        assert_eq!(frame_stats(), before);
+        assert!(core.frames_cached.load(Ordering::Relaxed) <= FRAME_CACHE_SIZE);
     }
 }
 

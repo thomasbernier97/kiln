@@ -5,6 +5,7 @@ pub mod bench;
 pub mod build;
 pub mod loc;
 pub mod qemu;
+pub mod soak;
 
 pub use kiln_build::{Error, Result};
 

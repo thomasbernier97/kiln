@@ -15,9 +15,7 @@ impl RangeAllocator {
     /// Manages the addresses `start..end`.
     pub fn new(start: u64, end: u64) -> Self {
         assert!(start < end);
-        Self {
-            free: alloc::vec![(start, end)],
-        }
+        Self { free: alloc::vec![(start, end)] }
     }
 
     /// Takes `size` addresses starting at a multiple of `align` (a power of
@@ -59,14 +57,8 @@ impl RangeAllocator {
     pub fn free(&mut self, base: u64, size: u64) {
         let end = base + size;
         let index = self.free.partition_point(|(start, _)| *start < base);
-        assert!(
-            index == 0 || self.free[index - 1].1 <= base,
-            "range freed twice"
-        );
-        assert!(
-            index == self.free.len() || end <= self.free[index].0,
-            "range freed twice"
-        );
+        assert!(index == 0 || self.free[index - 1].1 <= base, "range freed twice");
+        assert!(index == self.free.len() || end <= self.free[index].0, "range freed twice");
 
         let joins_before = index > 0 && self.free[index - 1].1 == base;
         let joins_after = index < self.free.len() && self.free[index].0 == end;
@@ -119,9 +111,7 @@ mod tests {
     #[test]
     fn freed_ranges_merge_and_are_reused() {
         let mut ranges = RangeAllocator::new(0, 0x10000);
-        let blocks: Vec<u64> = (0..16)
-            .map(|_| ranges.alloc(0x1000, 0x1000).unwrap())
-            .collect();
+        let blocks: Vec<u64> = (0..16).map(|_| ranges.alloc(0x1000, 0x1000).unwrap()).collect();
         assert_eq!(ranges.alloc(0x1000, 0x1000), None);
         for block in blocks.iter().step_by(2) {
             ranges.free(*block, 0x1000);

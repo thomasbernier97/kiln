@@ -77,19 +77,13 @@ static MAIN_TIMESTAMP: AtomicU64 = AtomicU64::new(0);
 /// The boot loader's own estimate of the time-stamp counter's rate, if it
 /// gave one.
 pub fn boot_loader_tsc_hz() -> Option<u64> {
-    TSC_FREQUENCY
-        .response()
-        .map(|r| r.frequency)
-        .filter(|hz| *hz != 0)
+    TSC_FREQUENCY.response().map(|r| r.frequency).filter(|hz| *hz != 0)
 }
 
 /// The contents of a file the boot loader loaded alongside the core, found
 /// by the end of its path (for example `"/apps/first.cwasm"`).
 pub fn boot_file(path_end: &str) -> Option<&'static [u8]> {
-    MODULES
-        .modules()
-        .find(|file| file.path.ends_with(path_end))
-        .map(|file| file.contents)
+    MODULES.modules().find(|file| file.path.ends_with(path_end)).map(|file| file.contents)
 }
 
 /// The number of CPU cores the boot loader found.
@@ -114,17 +108,12 @@ pub fn entry() -> ! {
     // for per-core data.
     unsafe { percore::install_boot_core() };
 
-    let memory_map = MEMORY_MAP
-        .response()
-        .expect("the boot loader gave no memory map");
-    let direct_map = DIRECT_MAP
-        .response()
-        .expect("the boot loader gave no direct map");
+    let memory_map = MEMORY_MAP.response().expect("the boot loader gave no memory map");
+    let direct_map = DIRECT_MAP.response().expect("the boot loader gave no direct map");
     // SAFETY: called once, here, with the boot loader's own answers.
     unsafe { mem::init(memory_map, direct_map.offset) };
-    let image = EXECUTABLE_ADDRESS
-        .response()
-        .expect("the boot loader did not say where the core is");
+    let image =
+        EXECUTABLE_ADDRESS.response().expect("the boot loader did not say where the core is");
     // SAFETY: called once, here, right after the allocator is set up and
     // still on the boot loader's page tables, with its own answers.
     unsafe { mem::init_core_space(memory_map, image) };
@@ -142,6 +131,7 @@ extern "C" fn on_core_stack() -> ! {
     wasm::init();
     let cmdline = CMDLINE.response().map_or("", |r| r.as_str());
     percore::set_timer_wanted(!cmdline::has_word(cmdline, "count=instructions"));
+    crate::mail::create_inbox(percore::current(), cpu_count());
     percore::mark_online();
     percore::start_interrupts();
     if let Some(cpus) = OTHER_CORES.response() {
@@ -156,6 +146,11 @@ extern "C" fn on_core_stack() -> ! {
 /// The core's main function: everything is set up, decide what to do.
 fn main(cmdline: &str) -> ! {
     deliberate_failures(cmdline);
+    if cmdline::has_word(cmdline, "selftest=bounce") {
+        let seconds = cmdline::number(cmdline, "seconds").unwrap_or(60);
+        let passed = crate::bounce::run(seconds);
+        arch::exit_emulator(if passed { ExitStatus::Pass } else { ExitStatus::Fail });
+    }
     if cmdline::has_word(cmdline, "demo=first") {
         wasm::run_first_program();
         arch::exit_emulator(ExitStatus::Pass);
@@ -235,6 +230,7 @@ fn run_benchmarks(cmdline: &str) {
         let (start, end) = arch::counted_loop(1000);
         println!("bench: counted_loop_2000 {} instructions", end - start);
         wasm::run_benchmarks(wasm::Measure::Instructions);
+        crate::benchmarks::run(wasm::Measure::Instructions);
     } else {
         // Checks the harness itself: the cost of 1000 turns of an empty loop.
         let mut best = u64::MAX;
@@ -248,6 +244,7 @@ fn run_benchmarks(cmdline: &str) {
         println!("bench: empty_loop_1000 {best} tsc_ticks");
         report_boot_time();
         wasm::run_benchmarks(wasm::Measure::Time);
+        crate::benchmarks::run(wasm::Measure::Time);
     }
     println!("bench: done");
 }
@@ -271,10 +268,7 @@ fn report_boot_time() {
             let loader_usec = boot.exec_usec.saturating_sub(boot.init_usec);
             println!("bench: boot_firmware {firmware_usec} usec");
             println!("bench: boot_loader {loader_usec} usec");
-            println!(
-                "bench: boot_handoff_to_main {} usec",
-                loader_usec + core_usec
-            );
+            println!("bench: boot_handoff_to_main {} usec", loader_usec + core_usec);
         }
         None => println!("kiln: the boot loader gave no timings"),
     }

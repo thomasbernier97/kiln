@@ -36,25 +36,14 @@ pub fn core() -> Result<PathBuf> {
     let root = workspace_root();
     let status = Command::new(cargo())
         .current_dir(&root)
-        .args([
-            "build",
-            "--release",
-            "--package",
-            "kiln-core",
-            "--bin",
-            "kiln",
-        ])
+        .args(["build", "--release", "--package", "kiln-core", "--bin", "kiln"])
         .args(["--target", CORE_TARGET])
         .status()
         .map_err(|e| format!("could not run cargo: {e}"))?;
     if !status.success() {
         return Err("building the core failed".into());
     }
-    Ok(root
-        .join("target")
-        .join(CORE_TARGET)
-        .join("release")
-        .join("kiln"))
+    Ok(root.join("target").join(CORE_TARGET).join("release").join("kiln"))
 }
 
 /// Precompiles every program in `apps/` and returns (file name, path) for
@@ -69,10 +58,7 @@ pub fn programs() -> Result<Vec<(String, PathBuf)>> {
     sources.sort();
     let mut programs = Vec::new();
     for source in sources {
-        let stem = source
-            .file_stem()
-            .expect("a file has a name")
-            .to_string_lossy();
+        let stem = source.file_stem().expect("a file has a name").to_string_lossy();
         let name = format!("{stem}.cwasm");
         let output = out_dir.join(&name);
         kiln_build::precompile::file(&source, &output)?;

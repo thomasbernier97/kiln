@@ -1,8 +1,23 @@
 //! Small building blocks for sharing data.
 
+pub mod spsc;
+
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
+
+/// Keeps a value on its own cache line (64 bytes), so that one core
+/// writing it does not slow down another core reading something that
+/// happens to sit next to it.
+#[repr(align(64))]
+pub struct OwnLine<T>(pub T);
+
+impl<T> Deref for OwnLine<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
 
 /// A lock that waits by spinning.
 ///
@@ -19,10 +34,7 @@ unsafe impl<T: Send> Sync for SpinLock<T> {}
 
 impl<T> SpinLock<T> {
     pub const fn new(value: T) -> Self {
-        Self {
-            locked: AtomicBool::new(false),
-            value: UnsafeCell::new(value),
-        }
+        Self { locked: AtomicBool::new(false), value: UnsafeCell::new(value) }
     }
 
     pub fn lock(&self) -> SpinLockGuard<'_, T> {

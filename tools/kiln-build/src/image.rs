@@ -43,10 +43,7 @@ pub fn build(spec: &ImageSpec) -> Result<()> {
 
     let conf = with_suffix(spec.output, ".limine.conf");
     let names: Vec<String> = spec.programs.iter().map(|(name, _)| name.clone()).collect();
-    if names
-        .iter()
-        .any(|n| n.contains(['/', ' ', '\n']) || n.is_empty())
-    {
+    if names.iter().any(|n| n.contains(['/', ' ', '\n']) || n.is_empty()) {
         return Err("program file names must be plain names".into());
     }
     fs::write(&conf, limine_conf(spec.cmdline, &names))?;
@@ -55,30 +52,14 @@ pub fn build(spec: &ImageSpec) -> Result<()> {
     let partial = with_suffix(spec.output, ".partial");
     File::create(&partial)?.set_len(IMAGE_SIZE)?;
 
-    mtools("mformat", &partial)
-        .args(["-F", "-v", "KILN", "::"])
-        .run()?;
-    mtools("mmd", &partial)
-        .args(["::/EFI", "::/EFI/BOOT", "::/boot", "::/apps"])
-        .run()?;
-    mtools("mcopy", &partial)
-        .arg(spec.uefi_loader)
-        .arg("::/EFI/BOOT/BOOTX64.EFI")
-        .run()?;
-    mtools("mcopy", &partial)
-        .arg(&conf)
-        .arg("::/limine.conf")
-        .run()?;
-    mtools("mcopy", &partial)
-        .arg(spec.core)
-        .arg("::/boot/kiln")
-        .run()?;
+    mtools("mformat", &partial).args(["-F", "-v", "KILN", "::"]).run()?;
+    mtools("mmd", &partial).args(["::/EFI", "::/EFI/BOOT", "::/boot", "::/apps"]).run()?;
+    mtools("mcopy", &partial).arg(spec.uefi_loader).arg("::/EFI/BOOT/BOOTX64.EFI").run()?;
+    mtools("mcopy", &partial).arg(&conf).arg("::/limine.conf").run()?;
+    mtools("mcopy", &partial).arg(spec.core).arg("::/boot/kiln").run()?;
 
     for (name, path) in spec.programs {
-        mtools("mcopy", &partial)
-            .arg(path)
-            .arg(format!("::/apps/{name}"))
-            .run()?;
+        mtools("mcopy", &partial).arg(path).arg(format!("::/apps/{name}")).run()?;
     }
 
     fs::rename(&partial, spec.output)?;
@@ -124,10 +105,7 @@ mod tests {
 
     #[test]
     fn conf_lists_each_program_as_a_module() {
-        let conf = limine_conf(
-            "mode=run",
-            &["first.cwasm".to_string(), "b.cwasm".to_string()],
-        );
+        let conf = limine_conf("mode=run", &["first.cwasm".to_string(), "b.cwasm".to_string()]);
         assert!(conf.ends_with(
             "cmdline: mode=run\n    module_path: boot():/apps/first.cwasm\n    module_path: boot():/apps/b.cwasm\n"
         ));

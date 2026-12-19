@@ -16,6 +16,9 @@ usage: cargo xtask <command>
   test    run every test: on this machine, then inside QEMU
   bench   boot the benchmarks in QEMU and compare with bench/budgets.toml
   loc     count trusted-core lines; non-test code must stay under 25,000
+  soak [seconds]
+          bounce messages between all cores for an hour (or the given
+          number of seconds) and check that none is lost
 ";
 
 fn main() -> ExitCode {
@@ -26,6 +29,7 @@ fn main() -> ExitCode {
         "test" => cmd_test(),
         "bench" => cmd_bench(),
         "loc" => cmd_loc(),
+        "soak" => cmd_soak(std::env::args().nth(2)),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::FAILURE;
@@ -48,18 +52,9 @@ fn cmd_build() -> Result<()> {
 
 fn cmd_run() -> Result<()> {
     let image = build::image(Mode::Run)?;
-    let run = qemu::run(
-        &image,
-        &qemu::Options {
-            echo: true,
-            ..Default::default()
-        },
-    )?;
+    let run = qemu::run(&image, &qemu::Options { echo: true, ..Default::default() })?;
     expect_pass(&run)?;
-    println!(
-        "xtask: the core exited cleanly after {:.1} s",
-        run.elapsed.as_secs_f64()
-    );
+    println!("xtask: the core exited cleanly after {:.1} s", run.elapsed.as_secs_f64());
     Ok(())
 }
 
@@ -99,11 +94,7 @@ fn cmd_bench() -> Result<()> {
 }
 
 fn run_benchmarks(image: &std::path::Path, cpu: qemu::Cpu) -> Result<Vec<bench::Measurement>> {
-    let options = qemu::Options {
-        cpu,
-        timeout: Duration::from_secs(180),
-        ..Default::default()
-    };
+    let options = qemu::Options { cpu, timeout: Duration::from_secs(180), ..Default::default() };
     let run = qemu::run(image, &options)?;
     expect_pass(&run)?;
     let (results, done) = bench::parse_results(&run.serial)?;
@@ -117,12 +108,7 @@ fn cmd_loc() -> Result<()> {
     let count = loc::count()?;
     println!("{:<8} {:>8} {:>8}", "", "code", "tests");
     for (dir, lines) in &count.per_dir {
-        println!(
-            "{:<8} {:>8} {:>8}",
-            format!("{dir}/"),
-            lines.code,
-            lines.tests
-        );
+        println!("{:<8} {:>8} {:>8}", format!("{dir}/"), lines.code, lines.tests);
     }
     println!(
         "trusted core: {} of {} lines of non-test code (plus {} lines of tests, not limited)",
@@ -133,6 +119,18 @@ fn cmd_loc() -> Result<()> {
     if !loc::within_budget(count.total) {
         return Err("the trusted core is over its line budget".into());
     }
+    Ok(())
+}
+
+/// The long version of the cross-core message test. Not part of the normal
+/// checks; run it by hand.
+fn cmd_soak(seconds: Option<String>) -> Result<()> {
+    let seconds: u64 = match seconds {
+        Some(text) => text.parse().map_err(|_| format!("`{text}` is not a number of seconds"))?,
+        None => 3600,
+    };
+    let run = xtask::soak::run(seconds, true)?;
+    println!("xtask: soak passed: {} messages in {} s, none lost", run.messages, run.seconds);
     Ok(())
 }
 

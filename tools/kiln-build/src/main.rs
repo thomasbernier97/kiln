@@ -40,11 +40,7 @@ fn run() -> Result<()> {
             "--cache" => cache = Some(PathBuf::from(value)),
             "--program" => {
                 let path = PathBuf::from(value);
-                let name = path
-                    .file_name()
-                    .ok_or(USAGE)?
-                    .to_string_lossy()
-                    .into_owned();
+                let name = path.file_name().ok_or(USAGE)?.to_string_lossy().into_owned();
                 programs.push((name, path));
             }
             _ => return Err(USAGE.into()),

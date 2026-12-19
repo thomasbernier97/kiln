@@ -51,18 +51,9 @@ pub struct Access {
 }
 
 impl Access {
-    pub const READ: Access = Access {
-        write: false,
-        execute: false,
-    };
-    pub const READ_WRITE: Access = Access {
-        write: true,
-        execute: false,
-    };
-    pub const READ_EXECUTE: Access = Access {
-        write: false,
-        execute: true,
-    };
+    pub const READ: Access = Access { write: false, execute: false };
+    pub const READ_WRITE: Access = Access { write: true, execute: false };
+    pub const READ_EXECUTE: Access = Access { write: false, execute: true };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,10 +102,7 @@ impl AddressSpace {
             // gives a valid pointer to it and nothing else is using it.
             unsafe { (*mem.table(root))[index] = table | PRESENT | WRITABLE };
         }
-        Ok(Self {
-            root,
-            shares_upper_half: false,
-        })
+        Ok(Self { root, shares_upper_half: false })
     }
 
     /// Creates another address space whose upper half is the core's and
@@ -131,10 +119,7 @@ impl AddressSpace {
             let to: &mut Table = &mut *mem.table(root);
             to[UPPER_HALF..].copy_from_slice(&from[UPPER_HALF..]);
         }
-        Ok(Self {
-            root,
-            shares_upper_half: true,
-        })
+        Ok(Self { root, shares_upper_half: true })
     }
 
     /// The physical address of the top-level table, as the CPU wants it.
@@ -350,11 +335,7 @@ impl AddressSpace {
                 if *entry & PRESENT == 0 {
                     // Nothing here: jump to the start of the next entry.
                     let next = (v & !(span - 1)).wrapping_add(span);
-                    v = if next.wrapping_sub(virt) >= len {
-                        end
-                    } else {
-                        next
-                    };
+                    v = if next.wrapping_sub(virt) >= len { end } else { next };
                     continue 'pages;
                 }
                 let is_page = level == 0 || (level == 1 && *entry & LARGE != 0);
@@ -397,10 +378,7 @@ impl AddressSpace {
             };
             return Some(Translation {
                 phys: (entry & ADDRESS & !(page_size - 1)) + (virt & (page_size - 1)),
-                access: Access {
-                    write: entry & WRITABLE != 0,
-                    execute: entry & NO_EXECUTE == 0,
-                },
+                access: Access { write: entry & WRITABLE != 0, execute: entry & NO_EXECUTE == 0 },
                 page_size,
             });
         }
@@ -414,11 +392,7 @@ impl AddressSpace {
     /// # Safety
     /// The address space must not be active on any CPU.
     pub unsafe fn destroy(self, mem: &mut impl TableMemory) {
-        let top = if self.shares_upper_half {
-            UPPER_HALF
-        } else {
-            ENTRIES
-        };
+        let top = if self.shares_upper_half { UPPER_HALF } else { ENTRIES };
         // SAFETY: the tables are reachable only from this address space,
         // which is consumed here, so freeing them leaves no user.
         unsafe {
@@ -528,11 +502,7 @@ mod tests {
 
     impl FakeMemory {
         fn new() -> Self {
-            Self {
-                tables: BTreeMap::new(),
-                next: 0x10_0000,
-                limit: usize::MAX,
-            }
+            Self { tables: BTreeMap::new(), next: 0x10_0000, limit: usize::MAX }
         }
         fn live(&self) -> usize {
             self.tables.len()
@@ -548,8 +518,7 @@ mod tests {
             }
             let phys = self.next;
             self.next += PAGE_4K;
-            self.tables
-                .insert(phys, Box::new(UnsafeCell::new([0; ENTRIES])));
+            self.tables.insert(phys, Box::new(UnsafeCell::new([0; ENTRIES])));
             Some(phys)
         }
         fn free_table(&mut self, phys: u64) {
@@ -567,20 +536,12 @@ mod tests {
     fn maps_and_translates_a_4k_page() {
         let mut mem = FakeMemory::new();
         let mut space = AddressSpace::new_core(&mut mem).unwrap();
-        unsafe {
-            space
-                .map(&mut mem, CORE_BASE, 0x5000, PAGE_4K, Access::READ_EXECUTE)
-                .unwrap()
-        };
+        unsafe { space.map(&mut mem, CORE_BASE, 0x5000, PAGE_4K, Access::READ_EXECUTE).unwrap() };
 
         let t = space.translate(&mem, CORE_BASE + 0x123).unwrap();
         assert_eq!(
             t,
-            Translation {
-                phys: 0x5123,
-                access: Access::READ_EXECUTE,
-                page_size: PAGE_4K
-            }
+            Translation { phys: 0x5123, access: Access::READ_EXECUTE, page_size: PAGE_4K }
         );
         assert_eq!(space.translate(&mem, CORE_BASE + PAGE_4K), None);
         assert_eq!(space.translate(&mem, 0x5000), None);
@@ -594,17 +555,9 @@ mod tests {
         let phys = PAGE_2M - PAGE_4K;
         let len = PAGE_4K + 2 * PAGE_2M + PAGE_4K;
         let before = mem.live();
-        unsafe {
-            space
-                .map(&mut mem, DIRECT_MAP + phys, phys, len, Access::READ_WRITE)
-                .unwrap()
-        };
+        unsafe { space.map(&mut mem, DIRECT_MAP + phys, phys, len, Access::READ_WRITE).unwrap() };
 
-        let size = |p: u64| {
-            space
-                .translate(&mem, DIRECT_MAP + p)
-                .map(|t| (t.phys, t.page_size))
-        };
+        let size = |p: u64| space.translate(&mem, DIRECT_MAP + p).map(|t| (t.phys, t.page_size));
         assert_eq!(size(phys), Some((phys, PAGE_4K)));
         assert_eq!(size(PAGE_2M + 0x1234), Some((PAGE_2M + 0x1234, PAGE_2M)));
         assert_eq!(size(3 * PAGE_2M - 1), Some((3 * PAGE_2M - 1, PAGE_2M)));
@@ -619,27 +572,9 @@ mod tests {
         let mut mem = FakeMemory::new();
         let mut space = AddressSpace::new_core(&mut mem).unwrap();
         unsafe {
-            space
-                .map(&mut mem, CORE_BASE, 0x1000, PAGE_4K, Access::READ)
-                .unwrap();
-            space
-                .map(
-                    &mut mem,
-                    CORE_BASE + 0x1000,
-                    0x2000,
-                    PAGE_4K,
-                    Access::READ_WRITE,
-                )
-                .unwrap();
-            space
-                .map(
-                    &mut mem,
-                    CORE_BASE + 0x2000,
-                    0x3000,
-                    PAGE_4K,
-                    Access::READ_EXECUTE,
-                )
-                .unwrap();
+            space.map(&mut mem, CORE_BASE, 0x1000, PAGE_4K, Access::READ).unwrap();
+            space.map(&mut mem, CORE_BASE + 0x1000, 0x2000, PAGE_4K, Access::READ_WRITE).unwrap();
+            space.map(&mut mem, CORE_BASE + 0x2000, 0x3000, PAGE_4K, Access::READ_EXECUTE).unwrap();
         }
         let access = |v| space.translate(&mem, v).unwrap().access;
         assert_eq!(access(CORE_BASE), Access::READ);
@@ -654,37 +589,17 @@ mod tests {
         let mut map =
             |virt, phys, len, access| unsafe { space.map(&mut mem, virt, phys, len, access) };
         let rw = Access::READ_WRITE;
-        assert_eq!(
-            map(CORE_BASE + 1, 0x1000, PAGE_4K, rw),
-            Err(MapError::BadRange)
-        );
+        assert_eq!(map(CORE_BASE + 1, 0x1000, PAGE_4K, rw), Err(MapError::BadRange));
         assert_eq!(map(CORE_BASE, 0x1001, PAGE_4K, rw), Err(MapError::BadRange));
         assert_eq!(map(CORE_BASE, 0x1000, 100, rw), Err(MapError::BadRange));
         assert_eq!(map(CORE_BASE, 0x1000, 0, rw), Err(MapError::BadRange));
         // Not valid addresses on x86-64 (the gap between the two halves).
-        assert_eq!(
-            map(0x0000_8000_0000_0000, 0x1000, PAGE_4K, rw),
-            Err(MapError::BadRange)
-        );
-        assert_eq!(
-            map(0x0000_7fff_ffff_f000, 0x1000, 2 * PAGE_4K, rw),
-            Err(MapError::BadRange)
-        );
+        assert_eq!(map(0x0000_8000_0000_0000, 0x1000, PAGE_4K, rw), Err(MapError::BadRange));
+        assert_eq!(map(0x0000_7fff_ffff_f000, 0x1000, 2 * PAGE_4K, rw), Err(MapError::BadRange));
         // Running off the top of the address space.
+        assert_eq!(map(0xffff_ffff_ffff_f000, 0x1000, 2 * PAGE_4K, rw), Err(MapError::BadRange));
         assert_eq!(
-            map(0xffff_ffff_ffff_f000, 0x1000, 2 * PAGE_4K, rw),
-            Err(MapError::BadRange)
-        );
-        assert_eq!(
-            map(
-                CORE_BASE,
-                0x1000,
-                PAGE_4K,
-                Access {
-                    write: true,
-                    execute: true
-                }
-            ),
+            map(CORE_BASE, 0x1000, PAGE_4K, Access { write: true, execute: true }),
             Err(MapError::WriteAndExecute)
         );
         // The very last page is fine.
@@ -696,12 +611,8 @@ mod tests {
         let mut mem = FakeMemory::new();
         let mut space = AddressSpace::new_core(&mut mem).unwrap();
         unsafe {
-            space
-                .map(&mut mem, DIRECT_MAP, 0, PAGE_2M, Access::READ_WRITE)
-                .unwrap();
-            space
-                .map(&mut mem, CORE_BASE, 0x1000, PAGE_4K, Access::READ)
-                .unwrap();
+            space.map(&mut mem, DIRECT_MAP, 0, PAGE_2M, Access::READ_WRITE).unwrap();
+            space.map(&mut mem, CORE_BASE, 0x1000, PAGE_4K, Access::READ).unwrap();
             // Over a 4 KiB page, inside a 2 MiB page, and a 2 MiB page over
             // 4 KiB pages.
             let r = space.map(&mut mem, CORE_BASE, 0x2000, PAGE_4K, Access::READ);
@@ -719,15 +630,7 @@ mod tests {
         let mut mem = FakeMemory::new();
         let mut space = AddressSpace::new_core(&mut mem).unwrap();
         unsafe {
-            space
-                .map(
-                    &mut mem,
-                    CORE_BASE,
-                    0x10000,
-                    3 * PAGE_4K,
-                    Access::READ_WRITE,
-                )
-                .unwrap();
+            space.map(&mut mem, CORE_BASE, 0x10000, 3 * PAGE_4K, Access::READ_WRITE).unwrap();
             space.unmap(&mut mem, CORE_BASE + PAGE_4K, PAGE_4K).unwrap();
         }
         assert!(space.translate(&mem, CORE_BASE).is_some());
@@ -739,14 +642,9 @@ mod tests {
                 Err(MapError::NotMapped)
             );
             // The address can be mapped again afterwards.
-            space
-                .map(&mut mem, CORE_BASE + PAGE_4K, 0x7000, PAGE_4K, Access::READ)
-                .unwrap();
+            space.map(&mut mem, CORE_BASE + PAGE_4K, 0x7000, PAGE_4K, Access::READ).unwrap();
         }
-        assert_eq!(
-            space.translate(&mem, CORE_BASE + PAGE_4K).unwrap().phys,
-            0x7000
-        );
+        assert_eq!(space.translate(&mem, CORE_BASE + PAGE_4K).unwrap().phys, 0x7000);
     }
 
     #[test]
@@ -754,9 +652,7 @@ mod tests {
         let mut mem = FakeMemory::new();
         let mut space = AddressSpace::new_core(&mut mem).unwrap();
         unsafe {
-            space
-                .map(&mut mem, DIRECT_MAP, 0, PAGE_2M, Access::READ_WRITE)
-                .unwrap();
+            space.map(&mut mem, DIRECT_MAP, 0, PAGE_2M, Access::READ_WRITE).unwrap();
             let r = space.unmap(&mut mem, DIRECT_MAP, PAGE_4K);
             assert_eq!(r, Err(MapError::SplitsLargePage));
             let r = space.unmap(&mut mem, DIRECT_MAP + PAGE_4K, PAGE_2M);
@@ -784,10 +680,7 @@ mod tests {
     fn several_address_spaces_share_the_core_half_only() {
         let mut mem = FakeMemory::new();
         let mut core = AddressSpace::new_core(&mut mem).unwrap();
-        unsafe {
-            core.map(&mut mem, CORE_BASE, 0x1000, PAGE_4K, Access::READ_EXECUTE)
-                .unwrap()
-        };
+        unsafe { core.map(&mut mem, CORE_BASE, 0x1000, PAGE_4K, Access::READ_EXECUTE).unwrap() };
 
         let mut a = AddressSpace::new_sharing_core(&core, &mut mem).unwrap();
         let mut b = AddressSpace::new_sharing_core(&core, &mut mem).unwrap();
@@ -797,10 +690,8 @@ mod tests {
         // The same lower-half address leads somewhere different in each.
         let user = 0x4000_0000;
         unsafe {
-            a.map(&mut mem, user, 0xa000, PAGE_4K, Access::READ_WRITE)
-                .unwrap();
-            b.map(&mut mem, user, 0xb000, PAGE_4K, Access::READ_WRITE)
-                .unwrap();
+            a.map(&mut mem, user, 0xa000, PAGE_4K, Access::READ_WRITE).unwrap();
+            b.map(&mut mem, user, 0xb000, PAGE_4K, Access::READ_WRITE).unwrap();
         }
         assert_eq!(a.translate(&mem, user).unwrap().phys, 0xa000);
         assert_eq!(b.translate(&mem, user).unwrap().phys, 0xb000);
@@ -808,10 +699,7 @@ mod tests {
 
         // A core mapping made *after* the others were created shows up in
         // all of them.
-        unsafe {
-            core.map(&mut mem, DIRECT_MAP, 0, PAGE_2M, Access::READ_WRITE)
-                .unwrap()
-        };
+        unsafe { core.map(&mut mem, DIRECT_MAP, 0, PAGE_2M, Access::READ_WRITE).unwrap() };
         for space in [&core, &a, &b] {
             assert_eq!(space.translate(&mem, CORE_BASE).unwrap().phys, 0x1000);
             assert_eq!(space.translate(&mem, DIRECT_MAP + 0x42).unwrap().phys, 0x42);
@@ -829,46 +717,23 @@ mod tests {
         let mut mem = FakeMemory::new();
         let mut space = AddressSpace::new_core(&mut mem).unwrap();
         unsafe {
-            space
-                .map(&mut mem, CORE_BASE, 0x5000, 2 * PAGE_4K, Access::READ_WRITE)
-                .unwrap();
-            space
-                .map(&mut mem, DIRECT_MAP, 0, PAGE_2M, Access::READ_WRITE)
-                .unwrap();
-            space
-                .set_access(&mut mem, CORE_BASE, PAGE_4K, Access::READ_EXECUTE)
-                .unwrap();
-            space
-                .set_access(&mut mem, DIRECT_MAP, PAGE_2M, Access::READ)
-                .unwrap();
+            space.map(&mut mem, CORE_BASE, 0x5000, 2 * PAGE_4K, Access::READ_WRITE).unwrap();
+            space.map(&mut mem, DIRECT_MAP, 0, PAGE_2M, Access::READ_WRITE).unwrap();
+            space.set_access(&mut mem, CORE_BASE, PAGE_4K, Access::READ_EXECUTE).unwrap();
+            space.set_access(&mut mem, DIRECT_MAP, PAGE_2M, Access::READ).unwrap();
         }
         let t = space.translate(&mem, CORE_BASE + 4).unwrap();
         assert_eq!((t.phys, t.access), (0x5004, Access::READ_EXECUTE));
         let t = space.translate(&mem, CORE_BASE + PAGE_4K).unwrap();
         assert_eq!((t.phys, t.access), (0x6000, Access::READ_WRITE));
         let t = space.translate(&mem, DIRECT_MAP + 0x1234).unwrap();
-        assert_eq!(
-            (t.phys, t.access, t.page_size),
-            (0x1234, Access::READ, PAGE_2M)
-        );
+        assert_eq!((t.phys, t.access, t.page_size), (0x1234, Access::READ, PAGE_2M));
 
         let mut set = |virt, len, access| unsafe { space.set_access(&mut mem, virt, len, access) };
-        assert_eq!(
-            set(CORE_BASE + 2 * PAGE_4K, PAGE_4K, Access::READ),
-            Err(MapError::NotMapped)
-        );
-        assert_eq!(
-            set(DIRECT_MAP, PAGE_4K, Access::READ),
-            Err(MapError::SplitsLargePage)
-        );
-        let both = Access {
-            write: true,
-            execute: true,
-        };
-        assert_eq!(
-            set(CORE_BASE, PAGE_4K, both),
-            Err(MapError::WriteAndExecute)
-        );
+        assert_eq!(set(CORE_BASE + 2 * PAGE_4K, PAGE_4K, Access::READ), Err(MapError::NotMapped));
+        assert_eq!(set(DIRECT_MAP, PAGE_4K, Access::READ), Err(MapError::SplitsLargePage));
+        let both = Access { write: true, execute: true };
+        assert_eq!(set(CORE_BASE, PAGE_4K, both), Err(MapError::WriteAndExecute));
     }
 
     #[test]
@@ -878,28 +743,12 @@ mod tests {
         let base = 0xffff_e000_0000_0000_u64;
         let gib = 1u64 << 30;
         unsafe {
-            space
-                .map(&mut mem, base, 0x10_0000, 3 * PAGE_4K, Access::READ_WRITE)
-                .unwrap();
-            space
-                .map(
-                    &mut mem,
-                    base + 5 * gib,
-                    0x40_0000,
-                    PAGE_2M,
-                    Access::READ_WRITE,
-                )
-                .unwrap();
-            space
-                .map(&mut mem, base + 600 * gib, 0x90_0000, PAGE_4K, Access::READ)
-                .unwrap();
+            space.map(&mut mem, base, 0x10_0000, 3 * PAGE_4K, Access::READ_WRITE).unwrap();
+            space.map(&mut mem, base + 5 * gib, 0x40_0000, PAGE_2M, Access::READ_WRITE).unwrap();
+            space.map(&mut mem, base + 600 * gib, 0x90_0000, PAGE_4K, Access::READ).unwrap();
             // Just outside the range on either side: must survive.
-            space
-                .map(&mut mem, base - PAGE_4K, 0x1000, PAGE_4K, Access::READ)
-                .unwrap();
-            space
-                .map(&mut mem, base + 700 * gib, 0x2000, PAGE_4K, Access::READ)
-                .unwrap();
+            space.map(&mut mem, base - PAGE_4K, 0x1000, PAGE_4K, Access::READ).unwrap();
+            space.map(&mut mem, base + 700 * gib, 0x2000, PAGE_4K, Access::READ).unwrap();
         }
         let mut removed = std::vec::Vec::new();
         unsafe {
@@ -930,13 +779,9 @@ mod tests {
                 .unmap_sparse(&mut mem, base, 700 * gib, |_, _, _| panic!("nothing left"))
                 .unwrap();
             let top = 0xffff_ffff_ffff_f000_u64;
-            space
-                .map(&mut mem, top, 0x3000, PAGE_4K, Access::READ)
-                .unwrap();
+            space.map(&mut mem, top, 0x3000, PAGE_4K, Access::READ).unwrap();
             let mut count = 0;
-            space
-                .unmap_sparse(&mut mem, top - gib, gib + PAGE_4K, |_, _, _| count += 1)
-                .unwrap();
+            space.unmap_sparse(&mut mem, top - gib, gib + PAGE_4K, |_, _, _| count += 1).unwrap();
             assert_eq!(count, 1);
         }
     }
@@ -946,9 +791,7 @@ mod tests {
         let mut mem = FakeMemory::new();
         let mut space = AddressSpace::new_core(&mut mem).unwrap();
         unsafe {
-            space
-                .map(&mut mem, DIRECT_MAP, 0, PAGE_2M, Access::READ_WRITE)
-                .unwrap();
+            space.map(&mut mem, DIRECT_MAP, 0, PAGE_2M, Access::READ_WRITE).unwrap();
             let r = space.unmap_sparse(&mut mem, DIRECT_MAP, PAGE_4K, |_, _, _| {});
             assert_eq!(r, Err(MapError::SplitsLargePage));
             let r = space.unmap_sparse(&mut mem, DIRECT_MAP + PAGE_4K, PAGE_2M, |_, _, _| {});
@@ -961,26 +804,13 @@ mod tests {
     fn destroying_an_address_space_frees_only_its_own_tables() {
         let mut mem = FakeMemory::new();
         let mut core = AddressSpace::new_core(&mut mem).unwrap();
-        unsafe {
-            core.map(&mut mem, CORE_BASE, 0x1000, PAGE_4K, Access::READ)
-                .unwrap()
-        };
+        unsafe { core.map(&mut mem, CORE_BASE, 0x1000, PAGE_4K, Access::READ).unwrap() };
         let core_tables = mem.live();
 
         let mut other = AddressSpace::new_sharing_core(&core, &mut mem).unwrap();
         unsafe {
-            other
-                .map(&mut mem, 0x1000, 0x8000, PAGE_4K, Access::READ_WRITE)
-                .unwrap();
-            other
-                .map(
-                    &mut mem,
-                    0x40_0000_0000,
-                    PAGE_2M,
-                    PAGE_2M,
-                    Access::READ_WRITE,
-                )
-                .unwrap();
+            other.map(&mut mem, 0x1000, 0x8000, PAGE_4K, Access::READ_WRITE).unwrap();
+            other.map(&mut mem, 0x40_0000_0000, PAGE_2M, PAGE_2M, Access::READ_WRITE).unwrap();
         }
         assert!(mem.live() > core_tables + 1);
         unsafe { other.destroy(&mut mem) };

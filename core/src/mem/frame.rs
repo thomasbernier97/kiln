@@ -33,11 +33,7 @@ pub struct FrameInfo {
 }
 
 impl FrameInfo {
-    pub const UNUSED: FrameInfo = FrameInfo {
-        state: USED,
-        next: NONE,
-        prev: NONE,
-    };
+    pub const UNUSED: FrameInfo = FrameInfo { state: USED, next: NONE, prev: NONE };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,10 +62,7 @@ impl<'a> FrameAllocator<'a> {
             base: base_frame,
             info,
             free_lists: [NONE; MAX_ORDER + 1],
-            stats: Stats {
-                managed_frames: 0,
-                free_frames: 0,
-            },
+            stats: Stats { managed_frames: 0, free_frames: 0 },
         }
     }
 
@@ -86,11 +79,7 @@ impl<'a> FrameAllocator<'a> {
         while frame < end {
             // The largest block that starts here: limited by how the frame
             // number is aligned and by how much is left.
-            let by_alignment = if frame == 0 {
-                MAX_ORDER
-            } else {
-                frame.trailing_zeros() as usize
-            };
+            let by_alignment = if frame == 0 { MAX_ORDER } else { frame.trailing_zeros() as usize };
             let by_length = (end - frame).ilog2() as usize;
             let order = by_alignment.min(by_length).min(MAX_ORDER);
             self.stats.managed_frames += 1 << order;
@@ -168,11 +157,7 @@ impl<'a> FrameAllocator<'a> {
 
     fn link(&mut self, index: u32, order: usize) {
         let head = self.free_lists[order];
-        self.info[index as usize] = FrameInfo {
-            state: order as u8,
-            next: head,
-            prev: NONE,
-        };
+        self.info[index as usize] = FrameInfo { state: order as u8, next: head, prev: NONE };
         if head != NONE {
             self.info[head as usize].prev = index;
         }
@@ -209,13 +194,7 @@ mod tests {
         let mut info = info(64);
         let mut frames = FrameAllocator::new(0, &mut info);
         assert_eq!(frames.alloc(0), None);
-        assert_eq!(
-            frames.stats(),
-            Stats {
-                managed_frames: 0,
-                free_frames: 0
-            }
-        );
+        assert_eq!(frames.stats(), Stats { managed_frames: 0, free_frames: 0 });
     }
 
     #[test]
@@ -252,9 +231,7 @@ mod tests {
         let mut frames = FrameAllocator::new(0, &mut info);
         frames.add_region(0, 1 << MAX_ORDER);
 
-        let small: Vec<u64> = (0..1 << MAX_ORDER)
-            .map(|_| frames.alloc(0).unwrap())
-            .collect();
+        let small: Vec<u64> = (0..1 << MAX_ORDER).map(|_| frames.alloc(0).unwrap()).collect();
         assert_eq!(frames.alloc(0), None);
         assert_eq!(frames.alloc(MAX_ORDER), None);
         for frame in small {
@@ -372,10 +349,7 @@ mod tests {
         }
         assert_eq!(frames.stats().free_frames, FRAMES);
         // Both largest blocks are whole again, in whichever order they come.
-        let mut largest = [
-            frames.alloc(MAX_ORDER).unwrap(),
-            frames.alloc(MAX_ORDER).unwrap(),
-        ];
+        let mut largest = [frames.alloc(MAX_ORDER).unwrap(), frames.alloc(MAX_ORDER).unwrap()];
         largest.sort();
         assert_eq!(largest, [0, 1 << MAX_ORDER]);
         assert_eq!(frames.alloc(0), None);

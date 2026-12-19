@@ -26,8 +26,9 @@ const SPARE_STACKS: usize = 16;
 
 struct Shared {
     done: AtomicBool,
-    /// Time-stamp counter ticks this task has spent running.
-    cpu_ticks: AtomicU64,
+    /// Timer ticks that arrived while this task was running. With 1000
+    /// ticks a second this is, near enough, milliseconds of running time.
+    ticks_running: AtomicU64,
 }
 
 /// A way to ask about a task after starting it.
@@ -39,9 +40,11 @@ impl TaskHandle {
         self.0.done.load(Ordering::Acquire)
     }
 
-    /// How long the task has run so far, in time-stamp counter ticks.
-    pub fn cpu_ticks(&self) -> u64 {
-        self.0.cpu_ticks.load(Ordering::Relaxed)
+    /// How long the task has run so far, in timer ticks (1000 a second).
+    /// It is measured by sampling: each tick is charged to whichever task
+    /// it interrupts.
+    pub fn ticks_running(&self) -> u64 {
+        self.0.ticks_running.load(Ordering::Relaxed)
     }
 
     /// Runs other tasks until this one has finished.
@@ -74,8 +77,6 @@ pub struct Scheduler {
     /// A task that has finished but whose stack was still in use at the
     /// moment of the switch away from it. Cleared by whoever runs next.
     finished: Option<Box<Task>>,
-    /// When the running task was switched to.
-    switched_at: u64,
     spare_stacks: Vec<Stack>,
     switches: u64,
 }
@@ -88,7 +89,6 @@ impl Scheduler {
             home: Context::empty(),
             home_runtime_slots: [core::ptr::null_mut(); 2],
             finished: None,
-            switched_at: 0,
             spare_stacks: Vec::new(),
             switches: 0,
         }
@@ -107,15 +107,25 @@ impl Default for Scheduler {
 /// The returned reference must not be held across a task switch or a call
 /// that may reach the scheduler again (such as [`spawn`] or [`yield_now`]).
 /// Only task context may call this, never an interrupt handler.
-#[expect(
-    clippy::mut_from_ref,
-    reason = "interior mutability with the contract documented above"
-)]
+#[expect(clippy::mut_from_ref, reason = "interior mutability with the contract documented above")]
 unsafe fn scheduler(core: &Core) -> &mut Scheduler {
     // SAFETY: only the owning core touches its scheduler, and only from
     // task context, so with the caller's promise there is one reference at
     // a time.
     unsafe { &mut *core.scheduler.get() }
+}
+
+/// Tells the timer interrupt which task future ticks belong to.
+///
+/// The pointer is into the task's shared state, which lives at least as
+/// long as the task. It is always replaced here, at the switch away from a
+/// task, before that task can be cleaned up.
+fn charge_ticks_to(core: &Core, task: Option<&Task>) {
+    let counter = match task {
+        Some(task) => &raw const task.shared.ticks_running,
+        None => core::ptr::null(),
+    };
+    core.running_task_ticks.store(counter.cast_mut(), Ordering::Relaxed);
 }
 
 fn load_runtime_slots(core: &Core, slots: [*mut u8; 2]) {
@@ -134,13 +144,9 @@ pub fn spawn(entry: impl FnOnce() + Send + 'static) -> TaskHandle {
     // SAFETY: the reference is dropped before anything else can reach the
     // scheduler (`stacks::alloc` does not).
     let spare = unsafe { scheduler(core) }.spare_stacks.pop();
-    let stack = spare
-        .or_else(stacks::alloc)
-        .expect("no memory for a task's stack");
-    let shared = Arc::new(Shared {
-        done: AtomicBool::new(false),
-        cpu_ticks: AtomicU64::new(0),
-    });
+    let stack = spare.or_else(stacks::alloc).expect("no memory for a task's stack");
+    let shared =
+        Arc::new(Shared { done: AtomicBool::new(false), ticks_running: AtomicU64::new(0) });
     // SAFETY: the stack is unused: it is either new or was handed back by
     // a finished task, so its top is free for the initial frame.
     let context = unsafe { arch::prepare(stack.top(), task_entry) };
@@ -160,8 +166,16 @@ pub fn spawn(entry: impl FnOnce() + Send + 'static) -> TaskHandle {
 /// switched back to. Returns `false`, without switching, if no other task
 /// is ready.
 pub fn yield_now() -> bool {
-    crate::mail::deliver();
     let core = percore::current();
+    // A busy core looks at its inbox once per timer tick, not on every
+    // yield: tasks may yield millions of times a second, and checking
+    // every queue each time would cost more than the switch itself. An
+    // idle core looks straight away (see `idle_once`).
+    let tick = core.ticks.load(Ordering::Relaxed);
+    if tick != core.mail_checked_at.get() {
+        core.mail_checked_at.set(tick);
+        crate::mail::deliver();
+    }
     // SAFETY: the reference is not used after `switch`, and nothing called
     // while it is held reaches the scheduler.
     let scheduler = unsafe { scheduler(core) };
@@ -169,13 +183,8 @@ pub fn yield_now() -> bool {
         return false;
     };
 
-    let now = arch::timestamp();
     let from: *mut Context = match scheduler.current.take() {
         Some(mut previous) => {
-            previous
-                .shared
-                .cpu_ticks
-                .fetch_add(now - scheduler.switched_at, Ordering::Relaxed);
             previous.runtime_slots = save_runtime_slots(core);
             // The task is boxed, so this pointer stays valid when the box
             // moves into the queue.
@@ -188,9 +197,9 @@ pub fn yield_now() -> bool {
             &raw mut scheduler.home
         }
     };
-    scheduler.switched_at = now;
     scheduler.switches += 1;
     load_runtime_slots(core, next.runtime_slots);
+    charge_ticks_to(core, Some(&next));
     let to: *const Context = &raw mut next.context;
     scheduler.current = Some(next);
 
@@ -235,10 +244,7 @@ extern "C" fn task_entry() -> ! {
     after_switch();
     let core = percore::current();
     // SAFETY: the reference is dropped before the task's code runs.
-    let entry = unsafe { scheduler(core) }
-        .current
-        .as_mut()
-        .and_then(|task| task.entry.take());
+    let entry = unsafe { scheduler(core) }.current.as_mut().and_then(|task| task.entry.take());
     let entry = entry.expect("a new task has something to run");
     entry();
     finish_current()
@@ -251,12 +257,6 @@ fn finish_current() -> ! {
     // SAFETY: the reference is not used after `switch`.
     let scheduler = unsafe { scheduler(core) };
     let mut previous = scheduler.current.take().expect("a task is running");
-    let now = arch::timestamp();
-    previous
-        .shared
-        .cpu_ticks
-        .fetch_add(now - scheduler.switched_at, Ordering::Relaxed);
-    scheduler.switched_at = now;
     scheduler.switches += 1;
     // The task cannot free its own stack while standing on it. It parks
     // itself here; whoever runs next cleans it up (see `after_switch`).
@@ -266,12 +266,14 @@ fn finish_current() -> ! {
     let to: *const Context = match scheduler.ready.pop_front() {
         Some(mut next) => {
             load_runtime_slots(core, next.runtime_slots);
+            charge_ticks_to(core, Some(&next));
             let context = &raw mut next.context;
             scheduler.current = Some(next);
             context
         }
         None => {
             load_runtime_slots(core, scheduler.home_runtime_slots);
+            charge_ticks_to(core, None);
             &raw const scheduler.home
         }
     };
@@ -287,27 +289,40 @@ pub fn switch_count() -> u64 {
     unsafe { scheduler(percore::current()) }.switches
 }
 
-/// What a core does when it has nothing else to do: run tasks as they
-/// appear, deliver messages, and sleep in between. Never returns.
-pub fn run_core() -> ! {
+/// One step of what a core does when it has nothing else to do: run a
+/// ready task if there is one (which also delivers messages); otherwise
+/// sleep until the next interrupt.
+pub fn idle_once() {
+    crate::mail::deliver();
+    if yield_now() {
+        return;
+    }
     let core = percore::current();
-    loop {
-        if yield_now() {
-            continue;
-        }
-        // Nothing to run. Sleep until an interrupt, unless a message
-        // arrived in the meantime. Announcing sleep first and checking
-        // second means a sender either sees the announcement (and sends a
-        // wake-up interrupt) or its message is seen by the check.
-        arch::disable_interrupts();
-        core.sleeping.store(true, Ordering::SeqCst);
-        if crate::mail::waiting() {
-            core.sleeping.store(false, Ordering::SeqCst);
-            arch::enable_interrupts();
-            continue;
-        }
+    // Nothing to run. Sleep until an interrupt, unless a message arrived
+    // in the meantime. Announcing sleep first and checking second means a
+    // sender either sees the announcement (and sends a wake-up interrupt)
+    // or its message is seen by the check.
+    let interrupts_were_on = arch::interrupts_enabled();
+    arch::disable_interrupts();
+    core.for_others.sleeping.store(true, Ordering::SeqCst);
+    if crate::mail::waiting() {
+        core.for_others.sleeping.store(false, Ordering::SeqCst);
+    } else {
+        // Enables interrupts and stops until one arrives.
         arch::wait_for_interrupt();
-        core.sleeping.store(false, Ordering::SeqCst);
+        core.for_others.sleeping.store(false, Ordering::SeqCst);
+    }
+    if interrupts_were_on {
+        arch::enable_interrupts();
+    } else {
+        arch::disable_interrupts();
+    }
+}
+
+/// What a core does for ever once it is set up: [`idle_once`], repeated.
+pub fn run_core() -> ! {
+    loop {
+        idle_once();
     }
 }
 

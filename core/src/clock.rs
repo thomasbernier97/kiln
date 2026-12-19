@@ -70,20 +70,15 @@ mod running {
         // Anything that delays the measurement (the virtual machine being
         // paused, say) makes a sample too long, never too short, so the
         // shortest sample is the most accurate.
-        let shortest = (0..samples)
-            .map(|_| arch::timestamp_ticks_during(pit_ticks))
-            .min()
-            .unwrap_or(0);
+        let shortest =
+            (0..samples).map(|_| arch::timestamp_ticks_during(pit_ticks)).min().unwrap_or(0);
         rate_from_sample(shortest, u64::from(pit_ticks))
     }
 
     /// Calibrates the clock. Called once at start-up; takes about 15 ms.
     pub fn init() {
         let hz = measure_hz(SAMPLE_PIT_TICKS, SAMPLES);
-        assert!(
-            TickRate::new(hz).is_some(),
-            "implausible time-stamp counter rate: {hz} Hz"
-        );
+        assert!(TickRate::new(hz).is_some(), "implausible time-stamp counter rate: {hz} Hz");
         HZ.store(hz, Ordering::Relaxed);
     }
 
@@ -172,21 +167,13 @@ mod tests {
 
     #[test]
     fn stays_accurate_over_a_year_of_uptime() {
-        for hz in [
-            1_000_000_000u64,
-            2_496_000_000,
-            3_792_873_000,
-            5_700_000_000,
-        ] {
+        for hz in [1_000_000_000u64, 2_496_000_000, 3_792_873_000, 5_700_000_000] {
             let rate = TickRate::new(hz).unwrap();
             let year_s = 365 * 24 * 3600;
             let ns = rate.ticks_to_ns(hz * year_s);
             let exact = year_s * 1_000_000_000;
             // Within one part in a hundred million: a third of a second a year.
-            assert!(
-                ns.abs_diff(exact) < exact / 100_000_000,
-                "{hz} Hz: {ns} vs {exact}"
-            );
+            assert!(ns.abs_diff(exact) < exact / 100_000_000, "{hz} Hz: {ns} vs {exact}");
             let ticks = rate.ns_to_ticks(exact);
             assert!(ticks.abs_diff(hz * year_s) < hz * year_s / 100_000_000);
         }

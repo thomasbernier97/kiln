@@ -44,13 +44,7 @@ unsafe impl Send for Heap {}
 
 impl Heap {
     pub const fn new() -> Self {
-        Self {
-            first: ptr::null_mut(),
-            stats: HeapStats {
-                total_bytes: 0,
-                free_bytes: 0,
-            },
-        }
+        Self { first: ptr::null_mut(), stats: HeapStats { total_bytes: 0, free_bytes: 0 } }
     }
 
     pub fn stats(&self) -> HeapStats {
@@ -112,24 +106,14 @@ impl Heap {
                 let tail = block.map_addr(|_| aligned + size);
                 // SAFETY: `tail` lies inside the free block being split and
                 // is unit-aligned with at least one unit of room.
-                unsafe {
-                    tail.write(FreeBlock {
-                        size: after,
-                        next: link,
-                    })
-                };
+                unsafe { tail.write(FreeBlock { size: after, next: link }) };
                 link = tail;
             }
             let before = aligned - start;
             if before > 0 {
                 // SAFETY: `block` is a valid free block; it shrinks to the
                 // gap in front of the allocation.
-                unsafe {
-                    block.write(FreeBlock {
-                        size: before,
-                        next: link,
-                    })
-                };
+                unsafe { block.write(FreeBlock { size: before, next: link }) };
                 link = block;
             }
             if previous.is_null() {
@@ -173,10 +157,7 @@ impl Heap {
                 previous = next;
                 next = (*next).next;
             }
-            debug_assert!(
-                next.is_null() || block.addr() + size <= next.addr(),
-                "double free"
-            );
+            debug_assert!(next.is_null() || block.addr() + size <= next.addr(), "double free");
             debug_assert!(
                 previous.is_null() || previous.addr() + (*previous).size <= block.addr(),
                 "double free"
@@ -197,10 +178,7 @@ impl Heap {
             } else {
                 (*previous).next = block;
             }
-            merged.write(FreeBlock {
-                size: merged_size,
-                next: link,
-            });
+            merged.write(FreeBlock { size: merged_size, next: link });
         }
     }
 
@@ -259,15 +237,8 @@ mod tests {
         let mut memory = region(4);
         let mut heap = heap_over(&mut memory);
         let mut seen = Vec::new();
-        for (size, align) in [
-            (1, 1),
-            (8, 8),
-            (24, 8),
-            (100, 16),
-            (64, 64),
-            (512, 256),
-            (10, 4096),
-        ] {
+        for (size, align) in [(1, 1), (8, 8), (24, 8), (100, 16), (64, 64), (512, 256), (10, 4096)]
+        {
             let p = heap.alloc(layout(size, align));
             assert!(!p.is_null());
             assert_eq!(p.addr() % align, 0, "size {size} align {align}");
@@ -322,10 +293,7 @@ mod tests {
     fn absurd_requests_fail_cleanly() {
         let mut memory = region(1);
         let mut heap = heap_over(&mut memory);
-        assert!(
-            heap.alloc(layout(isize::MAX as usize - 4096, 4096))
-                .is_null()
-        );
+        assert!(heap.alloc(layout(isize::MAX as usize - 4096, 4096)).is_null());
         assert!(heap.alloc(layout(8192, 8)).is_null());
         assert_eq!(heap.stats().free_bytes, 4096);
     }

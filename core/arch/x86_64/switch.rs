@@ -10,7 +10,9 @@
 //! Floating point: at a function call no floating-point *values* are live
 //! (all such registers belong to the caller to save), but two control
 //! settings must survive: the SSE control register (rounding mode and
-//! exception masks) and the x87 control word. Both are saved and restored.
+//! exception masks) and the x87 control word. Both are saved, and restored
+//! if the next task's differ from the current ones (loading them is slow,
+//! and tasks nearly always have the same settings).
 //! This is only correct because tasks are never switched by an interrupt.
 
 use core::arch::global_asm;
@@ -40,13 +42,17 @@ kiln_switch:
     push r13
     push r14
     push r15
-    sub rsp, 8
+    push 0
     stmxcsr [rsp]
     fnstcw [rsp + 4]
+    mov rax, [rsp]
     mov [rdi], rsp
     mov rsp, [rsi]
+    cmp rax, [rsp]
+    je 2f
     ldmxcsr [rsp]
     fldcw [rsp + 4]
+2:
     add rsp, 8
     pop r15
     pop r14

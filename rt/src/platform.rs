@@ -247,10 +247,7 @@ unsafe fn word<'a>(lock: *mut usize) -> &'a AtomicUsize {
 unsafe extern "C" fn wasmtime_sync_lock_acquire(lock: *mut usize) {
     // SAFETY: Wasmtime passes a valid lock word.
     let word = unsafe { word(lock) };
-    while word
-        .compare_exchange_weak(0, 1, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
+    while word.compare_exchange_weak(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
         core::hint::spin_loop();
     }
 }
@@ -295,10 +292,7 @@ unsafe extern "C" fn wasmtime_sync_rwlock_read_release(lock: *mut usize) {
 unsafe extern "C" fn wasmtime_sync_rwlock_write(lock: *mut usize) {
     // SAFETY: Wasmtime passes a valid lock word.
     let word = unsafe { word(lock) };
-    while word
-        .compare_exchange_weak(0, WRITER, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
+    while word.compare_exchange_weak(0, WRITER, Ordering::Acquire, Ordering::Relaxed).is_err() {
         core::hint::spin_loop();
     }
 }

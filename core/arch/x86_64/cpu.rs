@@ -85,10 +85,7 @@ pub unsafe fn write_msr(register: u32, value: u64) {
 /// supports it; the core refuses to run on one that does not.
 pub fn require_no_execute() {
     let extended = core::arch::x86_64::__cpuid(0x8000_0001);
-    assert!(
-        extended.edx & (1 << 20) != 0,
-        "this CPU does not support no-execute pages"
-    );
+    assert!(extended.edx & (1 << 20) != 0, "this CPU does not support no-execute pages");
     let efer = read_msr(EFER);
     if efer & EFER_NO_EXECUTE_ENABLE == 0 {
         // SAFETY: the CPU supports the feature (checked above); enabling it

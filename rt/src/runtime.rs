@@ -124,10 +124,7 @@ impl Runtime {
         // SAFETY: passed on from the caller.
         let module = unsafe { Module::deserialize(&self.engine, precompiled) }
             .map_err(|e| Error::Load(format!("{e:?}")))?;
-        Ok(Program {
-            engine: self.engine.clone(),
-            module,
-        })
+        Ok(Program { engine: self.engine.clone(), module })
     }
 }
 
@@ -143,27 +140,21 @@ impl Program {
         let start_error = |e: wasmtime::Error| Error::Start(format!("{e:?}"));
         let mut linker = Linker::<H>::new(&self.engine);
         linker
-            .func_wrap(
-                "kiln",
-                "print",
-                |mut caller: Caller<'_, H>, ptr: u32, len: u32| {
-                    let memory = caller.get_export("memory").and_then(|e| e.into_memory());
-                    let Some(memory) = memory else {
-                        wasmtime::bail!("kiln.print: the program exports no memory");
-                    };
-                    let (data, host) = memory.data_and_store_mut(&mut caller);
-                    let range = ptr as usize..(ptr as usize).saturating_add(len as usize);
-                    let Some(text) = data.get(range) else {
-                        wasmtime::bail!("kiln.print: text is outside the program's memory");
-                    };
-                    host.print(text);
-                    Ok(())
-                },
-            )
+            .func_wrap("kiln", "print", |mut caller: Caller<'_, H>, ptr: u32, len: u32| {
+                let memory = caller.get_export("memory").and_then(|e| e.into_memory());
+                let Some(memory) = memory else {
+                    wasmtime::bail!("kiln.print: the program exports no memory");
+                };
+                let (data, host) = memory.data_and_store_mut(&mut caller);
+                let range = ptr as usize..(ptr as usize).saturating_add(len as usize);
+                let Some(text) = data.get(range) else {
+                    wasmtime::bail!("kiln.print: text is outside the program's memory");
+                };
+                host.print(text);
+                Ok(())
+            })
             .map_err(start_error)?;
-        linker
-            .func_wrap("kiln", "nop", || {})
-            .map_err(start_error)?;
+        linker.func_wrap("kiln", "nop", || {}).map_err(start_error)?;
 
         let mut store = Store::new(&self.engine, host);
         // Call back at the first tick after the program starts running,
@@ -176,13 +167,9 @@ impl Program {
                 UpdateDeadline::Interrupt
             })
         });
-        let instance = linker.instantiate(&mut store, &self.module).map_err(|e| {
-            if e.is::<Trap>() {
-                trap_error(e)
-            } else {
-                start_error(e)
-            }
-        })?;
+        let instance = linker
+            .instantiate(&mut store, &self.module)
+            .map_err(|e| if e.is::<Trap>() { trap_error(e) } else { start_error(e) })?;
         Ok(Instance { store, instance })
     }
 }
@@ -209,10 +196,7 @@ impl<H: Host> Instance<H> {
             .instance
             .get_typed_func::<P, R>(&mut self.store, name)
             .map_err(|e| Error::NoSuchFunction(format!("{name}: {e}")))?;
-        Ok(Function {
-            function,
-            _types: PhantomData,
-        })
+        Ok(Function { function, _types: PhantomData })
     }
 
     /// Looks up a function and calls it.
@@ -235,8 +219,6 @@ impl<P: WasmParams, R: WasmResults> Function<P, R> {
     /// Calls the function. If the program misbehaves, it is stopped and
     /// this returns [`Error::Trap`]; the instance can still be used.
     pub fn call<H: Host>(&self, instance: &mut Instance<H>, params: P) -> Result<R, Error> {
-        self.function
-            .call(&mut instance.store, params)
-            .map_err(trap_error)
+        self.function.call(&mut instance.store, params).map_err(trap_error)
     }
 }

@@ -44,11 +44,7 @@ pub fn parse_results(serial: &str) -> Result<(Vec<Measurement>, bool)> {
         let value = value
             .parse()
             .map_err(|_| format!("benchmark value is not a whole number: `{line}`"))?;
-        results.push(Measurement {
-            name: name.into(),
-            value,
-            unit: unit.into(),
-        });
+        results.push(Measurement { name: name.into(), value, unit: unit.into() });
     }
     Ok((results, done))
 }
@@ -65,13 +61,7 @@ pub fn parse_budgets(text: &str) -> Result<BTreeMap<String, Budget>> {
     }
 
     fn finish(budgets: &mut BTreeMap<String, Budget>, partial: Option<Partial>) -> Result<()> {
-        if let Some(Partial {
-            name,
-            max,
-            unit,
-            gate,
-        }) = partial
-        {
+        if let Some(Partial { name, max, unit, gate }) = partial {
             let budget = Budget {
                 max: max.ok_or_else(|| format!("budget [{name}] has no `max`"))?,
                 unit: unit.ok_or_else(|| format!("budget [{name}] has no `unit`"))?,
@@ -89,21 +79,13 @@ pub fn parse_budgets(text: &str) -> Result<BTreeMap<String, Budget>> {
 
     for (number, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
-        let bad = || {
-            format!(
-                "budgets file line {}: cannot understand `{raw}`",
-                number + 1
-            )
-        };
+        let bad = || format!("budgets file line {}: cannot understand `{raw}`", number + 1);
         if line.is_empty() {
             continue;
         }
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             finish(&mut budgets, current.take())?;
-            current = Some(Partial {
-                name: name.trim().to_string(),
-                ..Default::default()
-            });
+            current = Some(Partial { name: name.trim().to_string(), ..Default::default() });
             continue;
         }
         let (key, value) = line.split_once('=').ok_or_else(bad)?;
@@ -148,10 +130,7 @@ pub struct Row {
 
 impl Row {
     pub fn fails(&self) -> bool {
-        matches!(
-            self.verdict,
-            Verdict::OverGated | Verdict::Missing | Verdict::NoBudget
-        )
+        matches!(self.verdict, Verdict::OverGated | Verdict::Missing | Verdict::NoBudget)
     }
 }
 
@@ -233,21 +212,14 @@ gate = false
 ";
 
     fn m(name: &str, value: u64, unit: &str) -> Measurement {
-        Measurement {
-            name: name.into(),
-            value,
-            unit: unit.into(),
-        }
+        Measurement { name: name.into(), value, unit: unit.into() }
     }
 
     #[test]
     fn parses_results_and_ignores_other_lines() {
         let serial = "BdsDxe: starting\nkiln: hi\nbench: fast 42 tsc_ticks\n  bench: slow 7 ns\nbench: done\n";
         let (results, done) = parse_results(serial).unwrap();
-        assert_eq!(
-            results,
-            vec![m("fast", 42, "tsc_ticks"), m("slow", 7, "ns")]
-        );
+        assert_eq!(results, vec![m("fast", 42, "tsc_ticks"), m("slow", 7, "ns")]);
         assert!(done);
     }
 
@@ -262,22 +234,8 @@ gate = false
     fn parses_budgets() {
         let budgets = parse_budgets(BUDGETS).unwrap();
         assert_eq!(budgets.len(), 2);
-        assert_eq!(
-            budgets["fast"],
-            Budget {
-                max: 1000,
-                unit: "tsc_ticks".into(),
-                gate: true
-            }
-        );
-        assert_eq!(
-            budgets["slow"],
-            Budget {
-                max: 5,
-                unit: "ns".into(),
-                gate: false
-            }
-        );
+        assert_eq!(budgets["fast"], Budget { max: 1000, unit: "tsc_ticks".into(), gate: true });
+        assert_eq!(budgets["slow"], Budget { max: 5, unit: "ns".into(), gate: false });
     }
 
     #[test]
@@ -295,24 +253,15 @@ gate = false
     fn compares_each_case() {
         let budgets = parse_budgets(BUDGETS).unwrap();
         let verdicts = |results: &[Measurement]| -> Vec<(String, Verdict)> {
-            compare(results, &budgets)
-                .into_iter()
-                .map(|r| (r.name, r.verdict))
-                .collect()
+            compare(results, &budgets).into_iter().map(|r| (r.name, r.verdict)).collect()
         };
         assert_eq!(
             verdicts(&[m("fast", 1000, "tsc_ticks"), m("slow", 5, "ns")]),
-            vec![
-                ("fast".into(), Verdict::Within),
-                ("slow".into(), Verdict::Within)
-            ]
+            vec![("fast".into(), Verdict::Within), ("slow".into(), Verdict::Within)]
         );
         assert_eq!(
             verdicts(&[m("fast", 1001, "tsc_ticks"), m("slow", 6, "ns")]),
-            vec![
-                ("fast".into(), Verdict::OverGated),
-                ("slow".into(), Verdict::OverReported)
-            ]
+            vec![("fast".into(), Verdict::OverGated), ("slow".into(), Verdict::OverReported)]
         );
         assert_eq!(
             verdicts(&[m("fast", 1, "ns"), m("other", 1, "ns")]),
@@ -326,13 +275,8 @@ gate = false
 
     #[test]
     fn only_some_verdicts_fail() {
-        let row = |verdict| Row {
-            name: "x".into(),
-            value: None,
-            max: None,
-            unit: "ns".into(),
-            verdict,
-        };
+        let row =
+            |verdict| Row { name: "x".into(), value: None, max: None, unit: "ns".into(), verdict };
         assert!(!row(Verdict::Within).fails());
         assert!(!row(Verdict::OverReported).fails());
         assert!(row(Verdict::OverGated).fails());

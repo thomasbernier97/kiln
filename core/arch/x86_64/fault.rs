@@ -66,10 +66,7 @@ impl PageFault {
 
     /// One sentence saying what went wrong at `address`.
     pub fn describe(self, address: u64) -> PageFaultSentence {
-        PageFaultSentence {
-            fault: self,
-            address,
-        }
+        PageFaultSentence { fault: self, address }
     }
 }
 
@@ -80,11 +77,7 @@ pub struct PageFaultSentence {
 
 impl fmt::Display for PageFaultSentence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let who = if self.fault.user_mode {
-            "user-mode code"
-        } else {
-            "supervisor-mode code"
-        };
+        let who = if self.fault.user_mode { "user-mode code" } else { "supervisor-mode code" };
         let action = if self.fault.execute {
             "run code at"
         } else if self.fault.write {
@@ -92,11 +85,7 @@ impl fmt::Display for PageFaultSentence {
         } else {
             "read from"
         };
-        write!(
-            f,
-            "{who} tried to {action} address {:#018x}, ",
-            self.address
-        )?;
+        write!(f, "{who} tried to {action} address {:#018x}, ", self.address)?;
         if self.fault.reserved_bit {
             f.write_str("and the page tables for it are corrupt (reserved bit set)")
         } else if self.fault.protection {
@@ -144,9 +133,7 @@ mod tests {
     #[test]
     fn describes_page_faults_in_plain_words() {
         assert_eq!(
-            PageFault::from_error_code(2)
-                .describe(0x1234_5678_9000)
-                .to_string(),
+            PageFault::from_error_code(2).describe(0x1234_5678_9000).to_string(),
             "supervisor-mode code tried to write to address 0x0000123456789000, which is not mapped"
         );
         assert_eq!(
@@ -155,17 +142,12 @@ mod tests {
              which is not mapped (a null pointer)"
         );
         assert_eq!(
-            PageFault::from_error_code(0b10001)
-                .describe(0xffff_8000_0000_0000)
-                .to_string(),
+            PageFault::from_error_code(0b10001).describe(0xffff_8000_0000_0000).to_string(),
             "supervisor-mode code tried to run code at address 0xffff800000000000, \
              which is mapped but does not allow that"
         );
         assert!(
-            PageFault::from_error_code(0b1001)
-                .describe(0x5000)
-                .to_string()
-                .contains("corrupt")
+            PageFault::from_error_code(0b1001).describe(0x5000).to_string().contains("corrupt")
         );
     }
 }

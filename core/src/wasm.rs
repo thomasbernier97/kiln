@@ -378,9 +378,7 @@ mod tests {
 
     fn start() -> Instance<CapturingHost> {
         let program = load_boot_program("first").expect("loading the first program");
-        program
-            .start(CapturingHost::default())
-            .expect("starting the first program")
+        program.start(CapturingHost::default()).expect("starting the first program")
     }
 
     /// Checks a call ended with the given trap, and that both the core and
@@ -551,8 +549,8 @@ mod tests {
                 handle.join();
             }
 
-            let rate = crate::clock::rate();
-            let (a_ms, b_ms) = (rate.ticks_to_ns(a.cpu_ticks()) / 1_000_000, rate.ticks_to_ns(b.cpu_ticks()) / 1_000_000);
+            // Running time is counted in timer ticks, 1000 a second.
+            let (a_ms, b_ms) = (a.ticks_running(), b.ticks_running());
             crate::print!("(ran {a_ms} ms and {b_ms} ms) ");
             // Each got close to half of the 400 ms; the two differ by under 5%.
             assert!(a_ms >= 150 && b_ms >= 150, "{a_ms} ms and {b_ms} ms");

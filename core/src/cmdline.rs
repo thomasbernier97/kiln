@@ -29,6 +29,13 @@ pub fn has_word(cmdline: &str, word: &str) -> bool {
     cmdline.split_ascii_whitespace().any(|w| w == word)
 }
 
+/// The number given as `key=<number>` on the command line, if any.
+pub fn number(cmdline: &str, key: &str) -> Option<u64> {
+    cmdline
+        .split_ascii_whitespace()
+        .find_map(|word| word.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,6 +57,15 @@ mod tests {
         assert!(has_word("mode=run selftest=panic", "selftest=panic"));
         assert!(!has_word("mode=run selftest=panicky", "selftest=panic"));
         assert!(!has_word("", "selftest=panic"));
+    }
+
+    #[test]
+    fn reads_numbers() {
+        assert_eq!(number("mode=run seconds=3600", "seconds"), Some(3600));
+        assert_eq!(number("seconds=60 x", "seconds"), Some(60));
+        assert_eq!(number("milliseconds=5", "seconds"), None);
+        assert_eq!(number("seconds=soon", "seconds"), None);
+        assert_eq!(number("", "seconds"), None);
     }
 
     #[test]

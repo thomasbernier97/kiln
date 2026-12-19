@@ -23,9 +23,7 @@ pub fn precompile(wasm: &[u8]) -> Result<Vec<u8>, String> {
         unsafe { config.cranelift_flag_enable(flag) };
     }
     let engine = Engine::new(&config).map_err(|e| e.to_string())?;
-    engine
-        .precompile_module(wasm)
-        .map_err(|e| std::format!("{e:?}"))
+    engine.precompile_module(wasm).map_err(|e| std::format!("{e:?}"))
 }
 
 #[cfg(test)]

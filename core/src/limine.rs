@@ -18,12 +18,7 @@ pub struct RequestsStartMarker([u64; 4]);
 impl RequestsStartMarker {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
-        Self([
-            0xf6b8f4b39de7d1ae,
-            0xfab91a6940fcb9cf,
-            0x785c6ed015d3e316,
-            0x181e920a7852b9d9,
-        ])
+        Self([0xf6b8f4b39de7d1ae, 0xfab91a6940fcb9cf, 0x785c6ed015d3e316, 0x181e920a7852b9d9])
     }
 }
 
@@ -48,11 +43,7 @@ unsafe impl Sync for BaseRevision {}
 
 impl BaseRevision {
     pub const fn new(revision: u64) -> Self {
-        Self(UnsafeCell::new([
-            0xf9562b2d5c95a6c8,
-            0x6a7b384944536bdc,
-            revision,
-        ]))
+        Self(UnsafeCell::new([0xf9562b2d5c95a6c8, 0x6a7b384944536bdc, revision]))
     }
 
     /// True if the boot loader accepted the requested revision. It signals
@@ -231,12 +222,7 @@ unsafe impl Sync for StackSizeRequest {}
 impl StackSizeRequest {
     pub const fn new(stack_size: u64) -> Self {
         Self {
-            id: [
-                COMMON_MAGIC[0],
-                COMMON_MAGIC[1],
-                0x224ef0460a8e8926,
-                0xe1cb0fc25f46ea3d,
-            ],
+            id: [COMMON_MAGIC[0], COMMON_MAGIC[1], 0x224ef0460a8e8926, 0xe1cb0fc25f46ea3d],
             revision: 0,
             response: UnsafeCell::new(core::ptr::null()),
             stack_size,
@@ -268,12 +254,7 @@ impl ModuleRequest {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self {
-            id: [
-                COMMON_MAGIC[0],
-                COMMON_MAGIC[1],
-                0x3e7e279702be32af,
-                0xca1c4f3bd1280cee,
-            ],
+            id: [COMMON_MAGIC[0], COMMON_MAGIC[1], 0x3e7e279702be32af, 0xca1c4f3bd1280cee],
             revision: 0,
             response: UnsafeCell::new(core::ptr::null()),
             internal_module_count: 0,
@@ -348,12 +329,7 @@ impl MpRequest {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self {
-            id: [
-                COMMON_MAGIC[0],
-                COMMON_MAGIC[1],
-                0x95a67b819a1b857e,
-                0xa0b61b723b6a73e0,
-            ],
+            id: [COMMON_MAGIC[0], COMMON_MAGIC[1], 0x95a67b819a1b857e, 0xa0b61b723b6a73e0],
             revision: 0,
             response: UnsafeCell::new(core::ptr::null()),
             flags: Self::X2APIC,
@@ -410,13 +386,11 @@ impl MpCpu {
         use core::sync::atomic::Ordering;
         self.extra_argument.store(argument, Ordering::SeqCst);
         // The parked core watches this field; the write releases it.
-        self.goto_address
-            .store(entry as usize as u64, Ordering::SeqCst);
+        self.goto_address.store(entry as usize as u64, Ordering::SeqCst);
     }
 
     pub fn argument(&self) -> u64 {
-        self.extra_argument
-            .load(core::sync::atomic::Ordering::SeqCst)
+        self.extra_argument.load(core::sync::atomic::Ordering::SeqCst)
     }
 }
 

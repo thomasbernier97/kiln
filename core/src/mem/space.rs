@@ -77,11 +77,8 @@ pub unsafe fn init_core_space(memory_map: &MemoryMapResponse, image: &Executable
     let offset = direct_map_offset();
     let mut mapped_up_to = 0;
     for entry in memory_map.entries() {
-        let skip = [
-            MemoryMapEntry::RESERVED,
-            MemoryMapEntry::BAD_MEMORY,
-            MemoryMapEntry::FRAMEBUFFER,
-        ];
+        let skip =
+            [MemoryMapEntry::RESERVED, MemoryMapEntry::BAD_MEMORY, MemoryMapEntry::FRAMEBUFFER];
         if skip.contains(&entry.kind) {
             continue;
         }
@@ -101,21 +98,9 @@ pub unsafe fn init_core_space(memory_map: &MemoryMapResponse, image: &Executable
 
     // The core image, part by part.
     let parts = [
-        (
-            &raw const __kiln_text_start,
-            &raw const __kiln_text_end,
-            Access::READ_EXECUTE,
-        ),
-        (
-            &raw const __kiln_rodata_start,
-            &raw const __kiln_rodata_end,
-            Access::READ,
-        ),
-        (
-            &raw const __kiln_data_start,
-            &raw const __kiln_data_end,
-            Access::READ_WRITE,
-        ),
+        (&raw const __kiln_text_start, &raw const __kiln_text_end, Access::READ_EXECUTE),
+        (&raw const __kiln_rodata_start, &raw const __kiln_rodata_end, Access::READ),
+        (&raw const __kiln_data_start, &raw const __kiln_data_end, Access::READ_WRITE),
     ];
     for (start, end, access) in parts {
         let (start, end) = (start as u64, end as u64);
@@ -137,12 +122,7 @@ pub unsafe fn init_core_space(memory_map: &MemoryMapResponse, image: &Executable
 /// Runs `f` with the core's address space and its page-table memory.
 pub fn with_core_space<R>(f: impl FnOnce(&mut AddressSpace, &mut CoreTableMemory) -> R) -> R {
     let mut guard = CORE_SPACE.lock();
-    f(
-        guard
-            .as_mut()
-            .expect("the core's address space is not set up"),
-        &mut CoreTableMemory,
-    )
+    f(guard.as_mut().expect("the core's address space is not set up"), &mut CoreTableMemory)
 }
 
 #[cfg(target_os = "none")]

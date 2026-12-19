@@ -31,14 +31,8 @@ fn instruction_counting_mode_counts_instructions() {
         found.value
     };
     let counted = value("counted_loop_2000");
-    assert!(
-        (2000..=2010).contains(&counted),
-        "a 2000-instruction loop measured {counted}"
-    );
+    assert!((2000..=2010).contains(&counted), "a 2000-instruction loop measured {counted}");
     // A call into the core costs something, but not hundreds of instructions.
     let per_call = value("import_call_instructions_x1000") / 1000;
-    assert!(
-        (1..200).contains(&per_call),
-        "{per_call} instructions per import call"
-    );
+    assert!((1..200).contains(&per_call), "{per_call} instructions per import call");
 }

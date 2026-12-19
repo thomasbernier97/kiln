@@ -37,10 +37,7 @@ const TIMER_MASKED: u64 = 1 << 16;
 /// into memory.
 pub fn init() {
     let features = core::arch::x86_64::__cpuid(1);
-    assert!(
-        features.ecx & (1 << 21) != 0,
-        "this CPU has no x2APIC, which Kiln requires"
-    );
+    assert!(features.ecx & (1 << 21) != 0, "this CPU has no x2APIC, which Kiln requires");
     // SAFETY: the CPU supports x2APIC (checked above). These writes enable
     // the controller in that mode and set the "spurious interrupt" number;
     // the core has a handler for every interrupt number.
@@ -67,12 +64,7 @@ pub fn end_of_interrupt() {
 pub fn send(apic_id: u32, vector: u8) {
     // SAFETY: a fixed-delivery interrupt to one core; every core has a
     // handler for every vector.
-    unsafe {
-        write_msr(
-            INTERRUPT_COMMAND,
-            (u64::from(apic_id) << 32) | u64::from(vector),
-        )
-    };
+    unsafe { write_msr(INTERRUPT_COMMAND, (u64::from(apic_id) << 32) | u64::from(vector)) };
 }
 
 /// Sends interrupt `vector` to every core except this one.

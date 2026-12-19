@@ -198,10 +198,7 @@ pub unsafe fn load() {
 /// [`load`] must have run (on the boot core) first, and this CPU's segment
 /// tables must be loaded.
 pub unsafe fn load_on_this_cpu() {
-    let pointer = TablePointer {
-        limit: (size_of::<Table>() - 1) as u16,
-        base: TABLE.get() as u64,
-    };
+    let pointer = TablePointer { limit: (size_of::<Table>() - 1) as u16, base: TABLE.get() as u64 };
     // SAFETY: the table is a filled-in static, so the pointer given to the
     // CPU stays valid.
     unsafe { asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags)) };
@@ -277,10 +274,7 @@ pub fn flush_other_cores(others: usize) {
     // off for a long time, which would be a bug; say so instead of hanging.
     let deadline = super::timestamp() + crate::clock::rate().ns_to_ticks(2_000_000_000);
     while FLUSHES_DONE.load(Ordering::SeqCst) < target {
-        assert!(
-            super::timestamp() < deadline,
-            "a core did not answer a page-mapping flush"
-        );
+        assert!(super::timestamp() < deadline, "a core did not answer a page-mapping flush");
         core::hint::spin_loop();
     }
 }
@@ -323,11 +317,8 @@ fn crash(frame: &TrapFrame) -> ! {
     match CRASH_DEPTH.fetch_add(1, Ordering::Relaxed) {
         0 => {
             println!();
-            let report = CrashReport {
-                frame,
-                fault_address: cpu::read_cr2(),
-                tables: cpu::read_cr3(),
-            };
+            let report =
+                CrashReport { frame, fault_address: cpu::read_cr2(), tables: cpu::read_cr3() };
             println!("{report}");
         }
         // The report itself faulted. Say so with the simplest possible
@@ -369,11 +360,7 @@ impl fmt::Display for CrashReport<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let r = self.frame;
         let vector = r.vector as u8;
-        writeln!(
-            f,
-            "kiln: CRASH: {} (exception {vector})",
-            fault::exception_name(vector)
-        )?;
+        writeln!(f, "kiln: CRASH: {} (exception {vector})", fault::exception_name(vector))?;
 
         match vector {
             14 => {
@@ -394,22 +381,13 @@ impl fmt::Display for CrashReport<'_> {
                 f,
                 "  what:  an exception could not be delivered; often a stack overflow in the core"
             )?,
-            6 => writeln!(
-                f,
-                "  what:  the CPU met bytes that are not a valid instruction"
-            )?,
-            0 => writeln!(
-                f,
-                "  what:  integer division by zero, or a quotient too large"
-            )?,
+            6 => writeln!(f, "  what:  the CPU met bytes that are not a valid instruction")?,
+            0 => writeln!(f, "  what:  integer division by zero, or a quotient too large")?,
             _ => {}
         }
 
-        let place = if in_core_code(r.rip) {
-            "inside the core's code"
-        } else {
-            "outside the core's code"
-        };
+        let place =
+            if in_core_code(r.rip) { "inside the core's code" } else { "outside the core's code" };
         writeln!(f, "  where: instruction at {:#018x}, {place}", r.rip)?;
         if let Some(test) = crate::testing::running() {
             writeln!(f, "  while: running test {test}")?;
@@ -417,11 +395,7 @@ impl fmt::Display for CrashReport<'_> {
         if fault::has_error_code(vector) {
             writeln!(f, "  error code: {:#x}", r.error_code)?;
         }
-        writeln!(
-            f,
-            "  rip={:016x} rsp={:016x} rflags={:016x}",
-            r.rip, r.rsp, r.rflags
-        )?;
+        writeln!(f, "  rip={:016x} rsp={:016x} rflags={:016x}", r.rip, r.rsp, r.rflags)?;
         writeln!(
             f,
             "  cs={:04x} ss={:04x} cr2={:016x} cr3={:016x}",
@@ -442,11 +416,7 @@ impl fmt::Display for CrashReport<'_> {
             "  r9 ={:016x} r10={:016x} r11={:016x} r12={:016x}",
             r.r9, r.r10, r.r11, r.r12
         )?;
-        write!(
-            f,
-            "  r13={:016x} r14={:016x} r15={:016x}",
-            r.r13, r.r14, r.r15
-        )
+        write!(f, "  r13={:016x} r14={:016x} r15={:016x}", r.r13, r.r14, r.r15)
     }
 }
 

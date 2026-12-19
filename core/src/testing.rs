@@ -87,9 +87,7 @@ mod runner {
 
     /// The name of the test that is running now, if any.
     pub fn running() -> Option<&'static str> {
-        all()
-            .get(RUNNING.load(Ordering::Relaxed))
-            .map(|test| test.name)
+        all().get(RUNNING.load(Ordering::Relaxed)).map(|test| test.name)
     }
 }
 
