@@ -1,0 +1,22 @@
+# A host-side experiment, not part of Kiln's workspace: does Cranelift (the
+# compiler Kiln uses, via Wasmtime) itself build as a WebAssembly program?
+# See docs/notes/cranelift-as-wasm.md for the result.
+[package]
+name = "cranelift-as-wasm"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+# Wasmtime with the compiler and without the runtime: exactly the part that
+# would have to run inside Kiln for it to compile programs itself.
+#
+# "all-arch" is needed because a compiler built for WebAssembly otherwise
+# contains no x86-64 backend: by default it includes only the backend for
+# the machine it is built for, and there is none for WebAssembly. The
+# feature pulls in every backend, which roughly doubles the size. Enabling
+# only x86-64 (through the cranelift-codegen crate's own features) has not
+# been tried.
+wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "all-arch"] }

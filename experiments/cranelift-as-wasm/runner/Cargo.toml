@@ -1,0 +1,13 @@
+# Runs the experiment's WebAssembly build of the compiler on the build
+# machine, to show that it does not just build but also works.
+[package]
+name = "cranelift-as-wasm-runner"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+wasmtime = "=51.0.2"
+wasmtime-wasi = "=51.0.2"
