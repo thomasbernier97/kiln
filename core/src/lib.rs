@@ -16,5 +16,6 @@ pub mod cmdline;
 #[cfg(target_os = "none")]
 pub mod console;
 pub mod limine;
+pub mod mem;
 pub mod sync;
 pub mod testing;

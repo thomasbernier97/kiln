@@ -14,7 +14,7 @@ pub struct TestCase {
 
 /// Declares a test that runs inside the booted core:
 ///
-/// ```ignore
+/// ```text
 /// core_test! {
 ///     fn adds_up() {
 ///         assert_eq!(1 + 1, 2);

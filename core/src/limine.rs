@@ -119,6 +119,137 @@ impl CmdlineResponse {
     }
 }
 
+/// Request ID: the offset of the "direct map", where the boot loader has
+/// mapped physical memory into the upper half of the address space.
+pub const DIRECT_MAP: [u64; 2] = [0x48dcf1cb8ad2b852, 0x63984e959a98244b];
+
+#[repr(C)]
+pub struct DirectMapResponse {
+    revision: u64,
+    /// Physical address `p` is readable at virtual address `offset + p`.
+    pub offset: u64,
+}
+
+/// Request ID: the map of physical memory.
+pub const MEMORY_MAP: [u64; 2] = [0x67cf3d9d378a806f, 0xe304acdfc50c3c62];
+
+#[repr(C)]
+pub struct MemoryMapResponse {
+    revision: u64,
+    entry_count: u64,
+    entries: *const *const MemoryMapEntry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct MemoryMapEntry {
+    pub base: u64,
+    pub length: u64,
+    pub kind: u64,
+}
+
+impl MemoryMapEntry {
+    /// Free memory the core may use.
+    pub const USABLE: u64 = 0;
+    pub const RESERVED: u64 = 1;
+    pub const ACPI_RECLAIMABLE: u64 = 2;
+    pub const ACPI_NVS: u64 = 3;
+    pub const BAD_MEMORY: u64 = 4;
+    /// Holds the boot loader's responses and the boot stack.
+    pub const BOOTLOADER_RECLAIMABLE: u64 = 5;
+    /// Holds the core itself.
+    pub const EXECUTABLE_AND_MODULES: u64 = 6;
+    pub const FRAMEBUFFER: u64 = 7;
+    pub const RESERVED_MAPPED: u64 = 8;
+
+    pub const fn end(&self) -> u64 {
+        self.base + self.length
+    }
+}
+
+impl MemoryMapResponse {
+    /// The entries, sorted by base address.
+    pub fn entries(&self) -> impl Iterator<Item = &'static MemoryMapEntry> + Clone {
+        // SAFETY: the protocol says `entries` points to `entry_count` valid
+        // pointers to entries, all in memory that stays valid (see
+        // `Request::response`).
+        let pointers =
+            unsafe { core::slice::from_raw_parts(self.entries, self.entry_count as usize) };
+        // SAFETY: as above, each pointer is to a valid entry.
+        pointers.iter().map(|entry| unsafe { &**entry })
+    }
+}
+
+/// Request ID: where the core was loaded.
+pub const EXECUTABLE_ADDRESS: [u64; 2] = [0x71ba76863cc55f63, 0xb2644a48c516a487];
+
+#[repr(C)]
+pub struct ExecutableAddressResponse {
+    revision: u64,
+    pub physical_base: u64,
+    pub virtual_base: u64,
+}
+
+/// Request ID: the boot loader's own timings.
+pub const BOOTLOADER_PERFORMANCE: [u64; 2] = [0x6b50ad9bf36d13ad, 0xdc4c7e88fc759e17];
+
+/// Times in microseconds, all measured from the same arbitrary starting
+/// point.
+#[repr(C)]
+pub struct BootloaderPerformanceResponse {
+    revision: u64,
+    /// When the machine was reset.
+    pub reset_usec: u64,
+    /// When the boot loader started.
+    pub init_usec: u64,
+    /// When the boot loader handed over to the core.
+    pub exec_usec: u64,
+}
+
+/// Request ID: the boot loader's estimate of the time-stamp counter's rate.
+pub const TSC_FREQUENCY: [u64; 2] = [0x10f2ee1d87d195e4, 0xf747a2b78f6ddb31];
+
+#[repr(C)]
+pub struct TscFrequencyResponse {
+    revision: u64,
+    /// Ticks per second.
+    pub frequency: u64,
+}
+
+/// Asks the boot loader for a boot stack of at least `stack_size` bytes.
+#[repr(C, align(8))]
+pub struct StackSizeRequest {
+    id: [u64; 4],
+    revision: u64,
+    response: UnsafeCell<*const u64>,
+    stack_size: u64,
+}
+
+// SAFETY: as for `Request`.
+unsafe impl Sync for StackSizeRequest {}
+
+impl StackSizeRequest {
+    pub const fn new(stack_size: u64) -> Self {
+        Self {
+            id: [
+                COMMON_MAGIC[0],
+                COMMON_MAGIC[1],
+                0x224ef0460a8e8926,
+                0xe1cb0fc25f46ea3d,
+            ],
+            revision: 0,
+            response: UnsafeCell::new(core::ptr::null()),
+            stack_size,
+        }
+    }
+
+    /// True if the boot loader honoured the request.
+    pub fn granted(&self) -> bool {
+        // SAFETY: as for `Request::response`; only the pointer is read.
+        unsafe { !self.response.get().read_volatile().is_null() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +263,13 @@ mod tests {
         assert_eq!(size_of::<Request<CmdlineResponse>>(), 48);
         assert_eq!(align_of::<Request<CmdlineResponse>>(), 8);
         assert_eq!(size_of::<CmdlineResponse>(), 16);
+        assert_eq!(size_of::<DirectMapResponse>(), 16);
+        assert_eq!(size_of::<MemoryMapResponse>(), 24);
+        assert_eq!(size_of::<MemoryMapEntry>(), 24);
+        assert_eq!(size_of::<ExecutableAddressResponse>(), 24);
+        assert_eq!(size_of::<BootloaderPerformanceResponse>(), 32);
+        assert_eq!(size_of::<TscFrequencyResponse>(), 16);
+        assert_eq!(size_of::<StackSizeRequest>(), 56);
     }
 
     #[test]

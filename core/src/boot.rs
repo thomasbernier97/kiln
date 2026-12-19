@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::{self, ExitStatus};
 use crate::cmdline::{self, Mode};
-use crate::{limine, println, testing};
+use crate::{limine, mem, println, testing};
 
 #[used]
 #[unsafe(link_section = ".limine_requests_start")]
@@ -19,6 +19,16 @@ static BASE_REVISION: limine::BaseRevision = limine::BaseRevision::new(6);
 #[used]
 #[unsafe(link_section = ".limine_requests")]
 static CMDLINE: limine::Request<limine::CmdlineResponse> = limine::Request::new(limine::CMDLINE);
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+static MEMORY_MAP: limine::Request<limine::MemoryMapResponse> =
+    limine::Request::new(limine::MEMORY_MAP);
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+static DIRECT_MAP: limine::Request<limine::DirectMapResponse> =
+    limine::Request::new(limine::DIRECT_MAP);
 
 #[used]
 #[unsafe(link_section = ".limine_requests_end")]
@@ -45,6 +55,15 @@ pub fn entry() -> ! {
     // SAFETY: this is the boot CPU's first and only call, made before
     // anything depends on the CPU tables.
     unsafe { arch::init_boot_cpu() };
+
+    let memory_map = MEMORY_MAP
+        .response()
+        .expect("the boot loader gave no memory map");
+    let direct_map = DIRECT_MAP
+        .response()
+        .expect("the boot loader gave no direct map");
+    // SAFETY: called once, here, with the boot loader's own answers.
+    unsafe { mem::init(memory_map, direct_map.offset) };
 
     let cmdline = CMDLINE.response().map_or("", |r| r.as_str());
     main(cmdline)
