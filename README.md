@@ -29,3 +29,11 @@ boot loader.
 | `cargo xtask test` | Run every test, on this machine and inside QEMU |
 | `cargo xtask bench` | Run the benchmarks and compare with `bench/budgets.toml` |
 | `cargo xtask loc` | Count trusted-core lines against the 25,000 line budget |
+
+## Licence
+
+Kiln is licensed under either of the [MIT licence](LICENSE-MIT) or the
+[Apache License, Version 2.0](LICENSE-APACHE), at your option.
+
+The Limine boot loader, which the build downloads, is a separate project
+under its own licence and is not part of this repository.

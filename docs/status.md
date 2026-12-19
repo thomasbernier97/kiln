@@ -4,16 +4,27 @@ Last updated: 2026-12-19
 
 ## Where we are
 
-**Phase A, Milestone 0 complete. Waiting for the owner's review before
-Milestone 1.**
+**Phase A, Milestone 1 in progress.** Milestone 0 was accepted on 2026-12-19.
 
 | Step | State |
 | --- | --- |
 | Before any code: tools, repository, documents, upstream reading | Done |
-| Milestone 0: Workshop | Done, awaiting review |
-| Milestone 1: Boot and core skeleton | Not started |
+| Milestone 0: Workshop | Done, accepted |
+| Milestone 1: Boot and core skeleton | In progress |
 | Milestone 2: First WebAssembly in supervisor mode | Not started |
 | Milestone 3: Tasks and cores | Not started |
+
+## Carried forward
+
+Things promised for a later milestone, kept here so they are not forgotten.
+
+**Milestone 2**
+
+- Gate benchmarks on instruction counts. This must land together with the
+  first real benchmark (the import-call cost). Owner's instruction,
+  2026-12-19.
+- Test early whether Wasmtime's `component-model-async` feature builds
+  without `std` (needed for WASIp3 components).
 
 ## Milestone 0 "Done when" items
 
@@ -54,7 +65,6 @@ not verdicts on any design target; no design target has been measured yet.
   is not on Wasmtime's list of features supported without `std`. To be
   tested early in Milestone 2. Does not block Phase A.
 - Wasmtime treats `x86_64-unknown-none` as its lowest support tier.
-- Benchmarks are not yet gated on instruction counts; see decision 0002.
 - `xorriso` is installed but not used; see decision 0001.
 - `cargo xtask run` passes the firmware's screen-clearing codes straight to
   the terminal, so it wipes the screen before the core's output. Cosmetic.
