@@ -6,6 +6,7 @@
 //! only built for the bare-metal target.
 
 pub mod fault;
+pub mod paging;
 
 #[cfg(target_os = "none")]
 mod cpu;
@@ -87,6 +88,29 @@ mod hardware {
             interrupts::load();
         }
         cpu::enable_floating_point();
+        cpu::require_no_execute();
+    }
+
+    /// Makes this CPU use `space`.
+    ///
+    /// # Safety
+    /// `space` must map everything the running code needs at the addresses
+    /// it is using (code, data, stack), and must stay alive while active.
+    pub unsafe fn activate(space: &super::paging::AddressSpace) {
+        // SAFETY: passed on from the caller.
+        unsafe { cpu::write_cr3(space.root()) };
+    }
+
+    /// The top-level page table this CPU is using now.
+    pub fn active_root() -> u64 {
+        cpu::read_cr3() & 0x000f_ffff_ffff_f000
+    }
+
+    /// Makes this CPU forget its cached mapping for the page at `virt`.
+    /// Needed after unmapping or changing a page in the active address
+    /// space.
+    pub fn flush_page(virt: u64) {
+        cpu::flush_page(virt);
     }
 
     /// How many breakpoint exceptions have been handled.

@@ -8,7 +8,7 @@
 use core::arch::{asm, global_asm};
 use core::fmt;
 use core::mem::size_of;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::fault::{self, PageFault};
 use super::tables::{CODE_SELECTOR, DOUBLE_FAULT_STACK, MACHINE_CHECK_STACK, NMI_STACK};
@@ -211,28 +211,28 @@ extern "C" fn dispatch(frame: &mut TrapFrame) {
     }
 }
 
-static CRASHING: AtomicBool = AtomicBool::new(false);
+/// How many crashes are being reported: more than one means the report
+/// itself faulted.
+static CRASH_DEPTH: AtomicU64 = AtomicU64::new(0);
 
 /// Prints a crash report and stops the machine.
 fn crash(frame: &TrapFrame) -> ! {
-    if CRASHING.swap(true, Ordering::Relaxed) {
-        // A second fault while reporting the first. Say so briefly and stop,
-        // instead of faulting again and again.
-        println!(
-            "kiln: CRASH: another fault (vector {}) while reporting a crash",
-            frame.vector
-        );
-        exit_emulator(ExitStatus::Fail);
-    }
-    println!();
-    println!(
-        "{}",
-        CrashReport {
-            frame,
-            fault_address: cpu::read_cr2(),
-            tables: cpu::read_cr3()
+    match CRASH_DEPTH.fetch_add(1, Ordering::Relaxed) {
+        0 => {
+            println!();
+            let report = CrashReport {
+                frame,
+                fault_address: cpu::read_cr2(),
+                tables: cpu::read_cr3(),
+            };
+            println!("{report}");
         }
-    );
+        // The report itself faulted. Say so with the simplest possible
+        // output (a fixed string, no formatting) and stop.
+        1 => crate::console::write_str("\nkiln: CRASH: another fault while reporting a crash\n"),
+        // Even that faulted: stop silently instead of faulting for ever.
+        _ => {}
+    }
     exit_emulator(ExitStatus::Fail)
 }
 

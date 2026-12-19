@@ -31,6 +31,17 @@ static DIRECT_MAP: limine::Request<limine::DirectMapResponse> =
     limine::Request::new(limine::DIRECT_MAP);
 
 #[used]
+#[unsafe(link_section = ".limine_requests")]
+static EXECUTABLE_ADDRESS: limine::Request<limine::ExecutableAddressResponse> =
+    limine::Request::new(limine::EXECUTABLE_ADDRESS);
+
+/// The boot stack is the core's stack for now; ask for more than the default
+/// 64 KiB.
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+static STACK_SIZE: limine::StackSizeRequest = limine::StackSizeRequest::new(256 * 1024);
+
+#[used]
 #[unsafe(link_section = ".limine_requests_end")]
 static REQUESTS_END: limine::RequestsEndMarker = limine::RequestsEndMarker::new();
 
@@ -64,6 +75,12 @@ pub fn entry() -> ! {
         .expect("the boot loader gave no direct map");
     // SAFETY: called once, here, with the boot loader's own answers.
     unsafe { mem::init(memory_map, direct_map.offset) };
+    let image = EXECUTABLE_ADDRESS
+        .response()
+        .expect("the boot loader did not say where the core is");
+    // SAFETY: called once, here, right after the allocator is set up and
+    // still on the boot loader's page tables, with its own answers.
+    unsafe { mem::init_core_space(memory_map, image) };
 
     let cmdline = CMDLINE.response().map_or("", |r| r.as_str());
     main(cmdline)
@@ -94,6 +111,17 @@ fn deliberate_failures(cmdline: &str) {
         // SAFETY: deliberately not sound. Nothing is mapped at this address,
         // so the write faults; the point is to exercise the fault handler.
         unsafe { nowhere.write_volatile(1) };
+        println!("kiln: the write did not fault");
+        arch::exit_emulator(ExitStatus::Fail);
+    }
+    if cmdline::has_word(cmdline, "selftest=writeconst") {
+        static CONSTANT: u64 = 7;
+        println!("kiln: writing to read-only memory, as requested by selftest=writeconst");
+        let constant = black_box(&raw const CONSTANT) as *mut u64;
+        // SAFETY: deliberately not sound. The static is in read-only
+        // memory, so the write faults; the point is to check that the
+        // core's page tables enforce that.
+        unsafe { constant.write_volatile(8) };
         println!("kiln: the write did not fault");
         arch::exit_emulator(ExitStatus::Fail);
     }

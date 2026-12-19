@@ -58,6 +58,63 @@ pub fn enable_floating_point() {
     }
 }
 
+const EFER: u32 = 0xc000_0080;
+const EFER_NO_EXECUTE_ENABLE: u64 = 1 << 11;
+
+fn read_msr(register: u32) -> u64 {
+    let (low, high): (u32, u32);
+    // SAFETY: reading a model-specific register that exists on every x86-64
+    // CPU (callers pass only such registers) has no side effects.
+    unsafe {
+        asm!("rdmsr", in("ecx") register, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
+    }
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+/// # Safety
+/// The caller must know that writing `value` to `register` is sound.
+unsafe fn write_msr(register: u32, value: u64) {
+    // SAFETY: the caller vouches for the effect of the write.
+    unsafe {
+        asm!("wrmsr", in("ecx") register, in("eax") value as u32, in("edx") (value >> 32) as u32, options(nomem, nostack, preserves_flags));
+    }
+}
+
+/// Makes sure the CPU honours "no execute" in page tables, which the core's
+/// memory protection relies on. Every x86-64 CPU made since about 2004
+/// supports it; the core refuses to run on one that does not.
+pub fn require_no_execute() {
+    let extended = core::arch::x86_64::__cpuid(0x8000_0001);
+    assert!(
+        extended.edx & (1 << 20) != 0,
+        "this CPU does not support no-execute pages"
+    );
+    let efer = read_msr(EFER);
+    if efer & EFER_NO_EXECUTE_ENABLE == 0 {
+        // SAFETY: the CPU supports the feature (checked above); enabling it
+        // only makes the no-execute bit in page tables take effect.
+        unsafe { write_msr(EFER, efer | EFER_NO_EXECUTE_ENABLE) };
+    }
+}
+
+/// Makes the CPU use the page tables whose top-level table is at `root`.
+///
+/// # Safety
+/// The tables must map everything the running code needs at the addresses
+/// it is using: its code, data and stack.
+pub unsafe fn write_cr3(root: u64) {
+    // SAFETY: the caller guarantees the new tables keep the running code
+    // mapped.
+    unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
+}
+
+/// Makes the CPU forget its cached mapping for the page containing `virt`.
+pub fn flush_page(virt: u64) {
+    // SAFETY: `invlpg` only drops a cache entry; the next access re-reads
+    // the page tables.
+    unsafe { asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags)) };
+}
+
 crate::core_test! {
     fn sse_instructions_run() {
         let input: [u64; 2] = [0x1111_2222_3333_4444, 0x5555_6666_7777_8888];

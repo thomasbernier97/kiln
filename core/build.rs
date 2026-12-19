@@ -9,5 +9,7 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=-T{dir}/linker.ld");
         println!("cargo:rustc-link-arg-bins=-zmax-page-size=0x1000");
         println!("cargo:rustc-link-arg-bins=--no-pie");
+        // Every section must be placed by the linker script; see linker.ld.
+        println!("cargo:rustc-link-arg-bins=--orphan-handling=error");
     }
 }

@@ -18,6 +18,12 @@ impl Write for Console {
     }
 }
 
+/// Writes fixed text with no formatting. For use where as little as
+/// possible should be able to go wrong, such as a fault inside a fault.
+pub fn write_str(text: &str) {
+    let _ = Console.write_str(text);
+}
+
 /// Used by the `print!` and `println!` macros.
 ///
 /// There is no lock yet: the core runs on one CPU with interrupts off.

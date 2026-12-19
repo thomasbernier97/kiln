@@ -104,3 +104,32 @@ fn a_bad_memory_access_prints_a_diagnosis() {
     assert!(run.serial.contains("cr2=0000123456789000"));
     assert!(!run.serial.contains("the write did not fault"));
 }
+
+/// The core's page tables protect its constants: writing to one is caught
+/// and explained.
+#[test]
+fn a_write_to_read_only_memory_prints_a_diagnosis() {
+    let image = build::image_with_cmdline("selftest-writeconst", "mode=run selftest=writeconst")
+        .expect("building the disk image");
+    let run = qemu::run(&image, &qemu::Options::default()).expect("starting QEMU");
+
+    println!(
+        "--- serial output ({:.1} s) ---\n{}---",
+        run.elapsed.as_secs_f64(),
+        run.serial
+    );
+    assert_eq!(run.outcome, Outcome::Fail);
+    assert!(
+        run.serial
+            .contains("kiln: CRASH: page fault (exception 14)")
+    );
+    assert!(
+        run.serial
+            .contains("supervisor-mode code tried to write to address 0xffffffff8")
+    );
+    assert!(
+        run.serial
+            .contains("which is mapped but does not allow that")
+    );
+    assert!(!run.serial.contains("the write did not fault"));
+}
