@@ -186,7 +186,17 @@ pub fn run(image: &Path, options: &Options) -> Result<Run> {
     let vars = run_dir.join(format!("ovmf-vars-{}-{id}.fd", std::process::id()));
     fs::copy(&firmware.vars, &vars)?;
 
-    let mut command = Command::new("qemu-system-x86_64");
+    // `KILN_QEMU_CPUS=4` (or a list such as `0-3`) confines QEMU to those
+    // host CPUs, which makes timings steadier. See
+    // docs/notes/two-speed-timing.md.
+    let mut command = match std::env::var("KILN_QEMU_CPUS") {
+        Ok(cpus) if !cpus.is_empty() => {
+            let mut command = Command::new("taskset");
+            command.args(["--cpu-list", &cpus, "qemu-system-x86_64"]);
+            command
+        }
+        _ => Command::new("qemu-system-x86_64"),
+    };
     command
         .args(["-machine", "q35", "-m", "256M", "-smp", "1"])
         .args(accelerator_args(options.cpu)?)
