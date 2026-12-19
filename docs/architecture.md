@@ -83,6 +83,14 @@ One Cargo workspace.
    routed to `rt`, which ends that program. The core keeps running. A fault in
    the core itself prints a crash report.
 
+## What Phase A built
+
+The decision records in `docs/decisions/` say how each part works and what
+was rejected. In brief: programs are precompiled by `kiln-build` and
+delivered with the core by the boot loader; each runs as a task on its own
+guarded stack on one core; cores exchange messages over lock-free queues.
+`docs/status.md` has the measurements against the performance targets.
+
 ## Trust boundary
 
 The trusted core is `core/` and `rt/` plus the pinned Wasmtime runtime. The
