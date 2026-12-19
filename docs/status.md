@@ -4,10 +4,9 @@ Last updated: 2026-12-19
 
 ## Where we are
 
-**Phase A accepted. The hardening pass requested before Phase B is
-complete and awaits the owner's review.** Its results are in the section
-"Hardening pass" below; the tables in this section and the next reflect
-the code after it.
+**Phase B has started. Step 0 is done; work is stopped for the owner to
+decide one question before Milestone 4 can go onto the main branch.** See
+"Phase B, Step 0" and "Decision needed" below.
 
 | Step | State |
 | --- | --- |
@@ -16,7 +15,115 @@ the code after it.
 | Milestone 1: Boot and core skeleton | Done, accepted |
 | Milestone 2: First WebAssembly in supervisor mode | Done, accepted |
 | Milestone 3: Tasks and cores | Done, accepted |
-| Hardening pass before Phase B | Done, awaiting review |
+| Hardening pass before Phase B | Done |
+| Phase B, Step 0a: memory creep | Done, on the main branch |
+| Phase B, Step 0b: an ordinary `wasm32-wasip3` program inside Kiln | **Works. Not on the main branch: it breaks a benchmark gate (see below)** |
+| Milestone 4: Components and capabilities | Partly built, not on the main branch |
+| Milestone 5: Ordinary programs | Not started |
+
+## Phase B, Step 0
+
+### 0a. Memory creep: fragmentation, not a leak. Fixed.
+
+Decision 0009 has the evidence and the fix. In short: per-core pools were
+giving spare blocks back to the shared heap one at a time, which left
+holes that could not merge; the heap doubled while the memory in use
+stayed at 2.4 MiB. Spare blocks now move between cores in batches through
+shared lists.
+
+The owner's test for "fixed": memory in use reaches a steady level and
+stays there over a 30-minute run.
+
+| What | Value |
+| --- | --- |
+| Run | `cargo xtask stress 1800 4`, 2026-12-19, 4 cores |
+| Programs that completed the relay | 117,335,087 |
+| Errors | 0 |
+| Frames in use, 180 readings ten seconds apart | lowest 6,595, highest 6,686 (6,606 at 2 s, 6,636 at the end) |
+| Shared heap | 4 MiB at every reading, 5 free pieces at most |
+| Page tables | 330 frames at 2 s, 346 from 5 minutes on |
+| Frames lost after warm-up, as the test counts it | 0 |
+
+Before the fix the same test lost about 1,900 frames in two minutes. The
+check in the normal tests now fails at 256 frames (was 4,096).
+
+Side effect: about 40% more programs complete in the same time.
+
+### 0b. An ordinary `wasm32-wasip3` program runs inside Kiln
+
+**It runs**, with no patches and no nightly Rust: a plain Rust program
+using the standard library, whose entry point is an asynchronous function
+and which prints through a stream. Details in
+`docs/notes/wasip3-in-the-core.md`.
+
+**But it costs more than the design allows for**, in two ways. Both were
+found by the benchmark gate, which did its job.
+
+| What | Before | With Wasmtime's component support built in | Target |
+| --- | --- | --- | --- |
+| Import call from a plain module (the Milestone 2 benchmark) | 31 instructions, 2.17 ns | **53 instructions**, roughly 3.5 to 4.5 ns | under 5 ns |
+| Import call from a component, through a typed interface | (did not exist) | **895 instructions, about 87 ns** | under 5 ns |
+| Call from the core into a component function that does nothing | (did not exist) | 12,604 instructions, about 2.5 microseconds | none set |
+| Starting an instance and ending it again | (did not exist) | 361,487 instructions; 71 microseconds in the one quiet run | 50 microseconds for the start |
+
+The instruction counts are exact. The timings were taken on a machine that
+was not quiet and are rough; proper ten-run timings wait for the owner.
+
+- The first row is not caused by any setting. Building Wasmtime with its
+  component support adds a check to every return from the core to a
+  program ("has a component trapped?"), 18 instructions, and its async
+  support adds 4 more. Found by building with each feature in turn: 31,
+  31 (async alone), 49 (components), 53 (components with async).
+- The second row is the one that matters from here on, because programs
+  are to be components. On every call Wasmtime creates and removes a
+  record of a "host task", sets up contexts for converting values, and
+  checks flags. That is where the 895 instructions go.
+- For scale: a do-nothing Linux system call measured 244 ns on this
+  machine (`docs/notes/syscall-baseline.md`). A component's import call at
+  about 87 ns is about a third of that, not a hundredth.
+
+### Decision needed from the owner
+
+The gate on the plain-module import call is 31,500 instructions per 1000
+calls. With component support built in it measures 53,005. The working
+rules say not to weaken a test to make it pass, so nothing that needs
+component support (Step 0b and all of Milestone 4) has been committed.
+The options are set out in the report for this stop.
+
+### Milestone 4 so far (working on the owner's machine, not committed)
+
+- Kiln's interfaces in `wit/system.wit`; the capability table; manifests;
+  the launcher; a wrapper component (a clock that reports whole seconds).
+  Decision 0010.
+- These tests pass inside Kiln: a program not granted the clock cannot
+  learn the time by any of eight routes (and the same program, granted
+  the clock, can: the control); a program behind the wrapper sees only
+  whole seconds and cannot reach the real clock; a revoked capability
+  stops working at once.
+- Not built yet: address windows, memory on demand and 2 MiB pages,
+  copy-on-write start images (the page-table groundwork is written and
+  tested on the host), the memory-budget test, the 10,000-instance test,
+  asynchronous work mapped onto Kiln tasks, placing instances on cores.
+
+### A red check on GitHub, and its cause
+
+The docs-only commit `e6b9080` failed on GitHub twice and passed on the
+third try. A core saw 11 to 14 timer ticks in 20 ms instead of 20. Cause:
+the QEMU tests in one test program ran at the same time, eleven four-core
+virtual machines on a four-CPU runner. The launcher now runs one virtual
+machine at a time per process (commit `93aa55c`); the QEMU test program
+takes 16 s instead of 3 s. The check on that commit passed first time.
+
+### A benchmark that was measuring itself
+
+The message-post count read 37 instructions in one build and 41 in
+another with no change to the code being measured. The benchmark copied
+its test message on every turn, and the compiler laid that copy out
+differently when unrelated code changed. The message is now built inside
+the measured loop: 34 instructions, the same in both builds, and the
+budget is lowered to match. The lesson: an instruction count is exact for
+one build, but small counts can still move by a few instructions when the
+compiler rearranges code. Budgets have about 1.5% headroom.
 
 ## Design targets: where they stand
 
@@ -29,7 +136,7 @@ machine. "On track" and "off track" are the only verdicts until bare metal.
 | Task switch | under 20 ns | 15.31 / 15.39 / 15.51 ns | 107 | On track |
 | Task creation (a ready stack) | under 200 ns | 11.17 / 11.24 / 11.41 ns | 132 | On track |
 | Posting a message to a core busy with a program | under 30 ns | 6.48 / 7.00 / 7.50 ns | 37 | On track |
-| Posting a message to a core that is emptying its inbox continuously | under 30 ns | 47.59 / 50.81 / 56.44 ns | 37 | **Off track** |
+| Posting a message to a core that is emptying its inbox continuously | no target (decision 0008); reported only | 47.59 / 50.81 / 56.44 ns | 37 | Reported |
 
 These are the figures from the hardening pass (2026-12-19, 16:07 UTC). The
 figures from the end of Milestone 3 are kept under "Measurements".
@@ -172,8 +279,7 @@ the core of its own accord, 200 samples per run.
 
 ## Carried forward
 
-Nothing is scheduled; Phase A ends here. These are the known gaps a next
-phase starts from.
+The known gaps.
 
 - Posting to a core that is draining its inbox at the same moment costs
   about 51 ns against a 30 ns target, after the hardening pass.
@@ -182,18 +288,14 @@ phase starts from.
   messages do not.
 - An urgent message makes every running program on every core do one
   early check, because Wasmtime's counter is engine-wide.
-- The stress test's memory use creeps up slowly; probably fragmentation
-  in the shared heap. Not investigated.
 - The core's own starting context on each core only runs when no task is
   ready there, so long-running work in it can be starved by a task. Two
   tests tripped over this; both now run their driver as a task.
 - Every release of program memory interrupts every core. To be made
   selective.
 - AVX is off: programs cannot use AVX or FMA instructions.
-- Link and run something that uses `component-model-async`. So far it only
-  compiles. WASIp3 depends on it.
-- The first program is a hand-written plain module, not a component built
-  for `wasm32-wasip3`.
+- A component's import call costs about 895 instructions, against a
+  design target of 5 ns (see "Phase B, Step 0").
 - 2 MiB pages for program memory; freeing empty page tables; returning
   pool memory to the shared heap.
 - Tasks cannot move between cores, and nothing balances load.
@@ -263,7 +365,8 @@ workflow.
 - `kiln-rt`: the one crate that touches Wasmtime.
 - `kiln-build`: precompiles programs and assembles the disk image.
 - `cargo xtask build | run | test | bench | loc | soak | stress`.
-- 158 tests: 94 on the host, 14 that boot QEMU, 50 inside the booted core.
+- 159 tests on the main branch: 95 on the host, 14 that boot QEMU, 50
+  inside the booted core.
 - CI that checks formatting and lints, builds, boots with KVM, runs all
   tests, checks the line budget and runs the benchmarks, including the
   gated instruction counts.
@@ -280,7 +383,7 @@ Identical on every run and every machine.
 | One call from a program into the core and back | 31 instructions |
 | One task switch, including the scheduler's work | about 107 instructions (122 before the hardening pass) |
 | Creating one task, with a ready stack | about 132 instructions |
-| Posting one message | 37 instructions (33 before the hardening pass) |
+| Posting one message | 34 instructions (the 37 reported after the hardening pass included about 3 of the benchmark's own) |
 | 1000 turns of an empty loop in a program | 10,320 instructions (was 3,261 before time slices: the tick check costs 7 instructions a turn) |
 | Counting self-check: a loop of exactly 2000 instructions | 2,007 |
 
@@ -337,7 +440,7 @@ What each one measures, and what it leaves out:
 | Firmware hand-off to the core's main function | 50 to 550 ms depending on machine load; the core's share is steady at 16 to 18 ms |
 | A sleeping core woken by a message and handling it | 14 microseconds (one run) |
 | A one-second wait in the core, timed from outside | 1.001 s |
-| Trusted core size | 4,490 of 25,000 lines of non-test code, plus 1,992 lines of tests |
+| Trusted core size | 4,602 of 25,000 lines of non-test code, plus 2,031 lines of tests (main branch) |
 
 ## Open questions and risks
 
