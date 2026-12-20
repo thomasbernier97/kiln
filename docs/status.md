@@ -1,12 +1,13 @@
 # Kiln status
 
-Last updated: 2026-12-19
+Last updated: 2026-12-20
 
 ## Where we are
 
-**Phase B has started. Step 0 is done; work is stopped for the owner to
-decide one question before Milestone 4 can go onto the main branch.** See
-"Phase B, Step 0" and "Decision needed" below.
+**Paused by the owner on 2026-12-20.** Phase B has started and Step 0 is
+done. One question is waiting for the owner before Milestone 4 can go onto
+the main branch. See "Paused: how to pick this up" just below, then
+"Phase B, Step 0".
 
 | Step | State |
 | --- | --- |
@@ -20,6 +21,68 @@ decide one question before Milestone 4 can go onto the main branch.** See
 | Phase B, Step 0b: an ordinary `wasm32-wasip3` program inside Kiln | **Works. Not on the main branch: it breaks a benchmark gate (see below)** |
 | Milestone 4: Components and capabilities | Partly built, not on the main branch |
 | Milestone 5: Ordinary programs | Not started |
+
+## Paused: how to pick this up
+
+Nothing is running. The main branch is at the Step 0 commits and its
+GitHub check is green.
+
+**The question still open.** Building Wasmtime with component support
+takes the plain-module import call from 31 to 53 instructions, over its
+gate of 31.5. The owner has not answered yet. The two options put to them:
+
+1. Raise that gate to the measured 53, add the component import call as a
+   new gated benchmark at its measured 895 instructions and mark it "off
+   track" against the 5 ns target, and finish Milestone 4. Looking for a
+   cheaper path becomes its own piece of work. (Recommended.)
+2. Pause Milestone 4 for a fixed effort on bringing the 895 down first,
+   most likely by carrying a patch to Wasmtime or binding the hot
+   interfaces a different way.
+
+Do not change the gate or commit anything that needs component support
+until the owner chooses.
+
+**Where the uncommitted work is.** It is in the working folder on the
+owner's machine (`git status` lists it). A second copy, refreshed at the
+pause, is in `target/kiln/wip/`: `m4-tracked.patch` (changes to existing
+files) and `m4-untracked.tar.gz` (new files). That folder is not in git
+and `cargo clean` would remove it.
+
+**State of that work when paused.**
+
+- In-core tests: 57 passed, including all the launcher tests listed under
+  "Milestone 4 so far".
+- `cargo xtask bench` fails on the import-call gate only.
+- `cargo xtask test` as a whole was last run to the end before the
+  launcher was wired into boot; run it again before committing.
+- `core/src/mem/program.rs` (address windows, memory on demand, images)
+  is a draft that is not compiled in yet. To wire it in it needs: a
+  per-core "current window" pointer, a hook for page faults (vector 14),
+  a flush-all-pages routine, the image functions in `rt`, and
+  `memory_init_cow(true)`.
+- Decision 0010 still describes wrappers as living in the same store as
+  the program. That is out of date: each wrapper runs in a store of its
+  own, with its own budget and capabilities. Correct it before committing.
+- The new benchmarks in `bench/budgets.toml` are provisional and ungated.
+
+**Left to do for Milestone 4, in order.** Commit the groundwork once the
+gate question is settled; address windows with guard regions, memory on
+demand and 2 MiB pages; copy-on-write start images; guarded stacks for
+asynchronous programs; the memory-budget test (`apps/memory-hog`); the
+10,000-instance test; instance start measured with and without an image
+and gated; asynchronous work mapped onto Kiln tasks; placing instances on
+cores; real budgets for the new benchmarks; then stop and report.
+
+**Questions to raise with the owner (not blocking).**
+
+- "Copy-on-write start images" is planned as Wasmtime's shared image of a
+  program's initial memory. Running a program's start-up code once at
+  build time and saving the result would be a larger, separate step.
+- A whole-seconds clock does not stop a program timing things by watching
+  for the moment the value changes.
+- Proper ten-run pinned timings need the owner to quiet the machine first.
+- Milestone 5 needs the WASI SDK, which is not installed. Give the install
+  command and wait when the C program is reached.
 
 ## Phase B, Step 0
 
